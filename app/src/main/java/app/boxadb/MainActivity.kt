@@ -63,6 +63,8 @@ class MainActivity : Activity() {
     private lateinit var historyContainer: LinearLayout
     private lateinit var remoteTextInput: EditText
     private lateinit var packagesContainer: LinearLayout
+    private val pages = mutableListOf<LinearLayout>()
+    private val navButtons = mutableListOf<Button>()
     private lateinit var logText: TextView
     private lateinit var logScroll: ScrollView
     private val actionButtons = mutableListOf<Button>()
@@ -185,20 +187,31 @@ class MainActivity : Activity() {
             .apply { if (endMarginDp > 0) marginEnd = dp(endMarginDp) }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        // 四个页面：安装 / 应用 / 遥控 / 命令，底部导航切换，顶部常驻连接状态
+        fun makePage(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(24))
+            setPadding(dp(16), dp(12), dp(16), dp(24))
         }
+        val pageInstall = makePage()
+        val pageApps = makePage()
+        val pageRemote = makePage()
+        val pageCommand = makePage()
+        pages.clear()
+        pages.addAll(listOf(pageInstall, pageApps, pageRemote, pageCommand))
 
-        root.addView(TextView(this).apply {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(4))
+        }
+        header.addView(TextView(this).apply {
             text = t("盒子装机助手", "BoxAdbInstaller")
-            textSize = 26f
+            textSize = 24f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(17, 24, 39))
         })
-        root.addView(bodyText(t("手机无线 ADB，一键把 APK 装到小米盒子，不用电脑、不用 U 盘。", "Install APKs to your TV box over wireless ADB. No computer, no USB stick.")).apply {
-            setPadding(0, dp(4), 0, dp(16))
-        })
+        statusText = bodyText(t("还没连接。", "Not connected yet."), 13.5f)
+            .apply { setPadding(0, dp(2), 0, 0) }
+        header.addView(statusText)
 
         // ---- 连接盒子 ----
         val connectCard = card()
@@ -251,9 +264,7 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(8) }
         })
 
-        statusText = bodyText(t("还没连接。", "Not connected yet."), 14f).apply { setPadding(0, dp(10), 0, 0) }
-        connectCard.addView(statusText)
-        root.addView(connectCard)
+        pageInstall.addView(connectCard)
 
         // ---- 选择 APK ----
         val apkCard = card()
@@ -281,7 +292,7 @@ class MainActivity : Activity() {
         apkCard.addView(replaceCheck)
         apkCard.addView(downgradeCheck)
         apkCard.addView(launchCheck)
-        root.addView(apkCard)
+        pageInstall.addView(apkCard)
 
         // ---- 安装 ----
         val installCard = card()
@@ -315,16 +326,32 @@ class MainActivity : Activity() {
         installCard.addView(progressBar)
         progressText = bodyText("").apply { setPadding(0, dp(6), 0, 0) }
         installCard.addView(progressText)
-        root.addView(installCard)
+        pageInstall.addView(installCard)
+
+        // ---- 应用页 ----
+        val appsCard = card()
+        appsCard.addView(sectionTitle(t("盒子上的应用", "Apps on box")))
+        appsCard.addView(bodyText(t("点「刷新列表」读取盒子上自己装的应用，点包名打开管理菜单：打开、强行停止、清除数据、卸载、禁用、启用。", "Tap refresh to list sideloaded apps. Tap a package for actions: launch, force-stop, clear data, uninstall, disable, enable.")))
+        appsCard.addView(primaryButton(t("刷新列表", "Refresh list")) { listPackages() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        })
+        packagesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        appsCard.addView(packagesContainer)
+        pageApps.addView(appsCard)
 
         // ---- ADB 命令 ----
         val commandCard = card()
-        commandCard.addView(sectionTitle(t("4 · ADB 命令", "4 · ADB commands")))
+        commandCard.addView(sectionTitle(t("ADB 命令", "ADB commands")))
         commandCard.addView(bodyText("常用操作点按钮就行；也可以自己输入命令执行，结果显示在下面日志里。卸载、清数据、重启这类会先弹窗确认。"))
 
         // 常用命令按钮（两列）
         val quickCommands = listOf(
-            t("已安装应用", "Installed apps") to { listPackages() },
+            t("已安装应用", "Installed apps") to { switchPage(1); listPackages() },
             t("盒子信息", "Box info") to {
                 runCommand(
                     "getprop ro.product.model; getprop ro.build.version.release; " +
@@ -355,11 +382,6 @@ class MainActivity : Activity() {
             }
             commandCard.addView(row)
         }
-
-        packagesContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        commandCard.addView(packagesContainer)
 
         screenshotView = ImageView(this).apply {
             visibility = View.GONE
@@ -418,11 +440,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         commandCard.addView(historyContainer)
-        root.addView(commandCard)
+        pageCommand.addView(commandCard)
 
         // ---- 遥控器 ----
         val remoteCard = card()
-        remoteCard.addView(sectionTitle(t("5 · 遥控器", "5 · Remote")))
+        remoteCard.addView(sectionTitle(t("遥控器", "Remote")))
         remoteCard.addView(bodyText("手机当遥控器用：方向、确认、返回、主页、音量。盒子上搜索打字时，在下面输入文字发送过去（英文/数字/符号）。"))
 
         fun remoteRow(vararg keys: Pair<String, Int>) {
@@ -459,7 +481,7 @@ class MainActivity : Activity() {
         textRow.addView(remoteTextInput, rowParams(3f, 10))
         textRow.addView(primaryButton(t("发送", "Send")) { sendText() }, rowParams(1f))
         remoteCard.addView(textRow)
-        root.addView(remoteCard)
+        pageRemote.addView(remoteCard)
 
         // ---- 日志 ----
         val logCard = card()
@@ -488,7 +510,7 @@ class MainActivity : Activity() {
         }, rowParams(1f, 10))
         logButtons.addView(secondaryButton(t("清空", "Clear")) { logText.text = "" }, rowParams(1f))
         logCard.addView(logButtons)
-        root.addView(logCard)
+        pageCommand.addView(logCard)
 
         // ---- 说明 ----
         val helpCard = card()
@@ -523,16 +545,77 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         })
-        root.addView(helpCard)
+        pageInstall.addView(helpCard)
 
-        root.addView(TextView(this).apply {
-            text = "盒子装机助手 v0.1.7 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+        pageInstall.addView(TextView(this).apply {
+            text = t("盒子装机助手 v0.1.8 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.1.8 · Native Kotlin · Direct ADB, no servers")
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
         })
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        // 页面容器 + 底部导航
+        val pageHolder = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        pages.forEach { pageHolder.addView(it) }
+        val navBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(6), dp(8), dp(10))
+            background = GradientDrawable().apply { setColor(Color.WHITE) }
+            elevation = dp(8).toFloat()
+        }
+        val navLabels = listOf(
+            t("📦 安装", "📦 Install"),
+            t("📱 应用", "📱 Apps"),
+            t("🎮 遥控", "🎮 Remote"),
+            t("⌨️ 命令", "⌨️ Commands")
+        )
+        navButtons.clear()
+        navLabels.forEachIndexed { index, label ->
+            val button = Button(this).apply {
+                text = label
+                textSize = 15f
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                setOnClickListener { switchPage(index) }
+            }
+            navButtons.add(button)
+            navBar.addView(button, rowParams(1f, if (index < 3) 6 else 0))
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        root.addView(header)
+        root.addView(
+            ScrollView(this).apply { addView(pageHolder) },
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        )
+        root.addView(navBar)
+        setContentView(root)
+        switchPage(0)
+    }
+
+    /** 切换底部导航页面，高亮当前页。 */
+    private fun switchPage(index: Int) {
+        pages.forEachIndexed { i, page ->
+            page.visibility = if (i == index) View.VISIBLE else View.GONE
+        }
+        navButtons.forEachIndexed { i, button ->
+            val selected = i == index
+            button.setTextColor(
+                if (selected) Color.WHITE else Color.rgb(21, 101, 192)
+            )
+            button.background = GradientDrawable().apply {
+                setColor(
+                    if (selected) Color.rgb(21, 101, 192)
+                    else Color.rgb(227, 238, 250)
+                )
+                cornerRadius = dp(10).toFloat()
+            }
+            button.typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
     }
 
     // ------------------------------------------------------------------ 状态
