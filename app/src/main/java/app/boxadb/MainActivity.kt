@@ -201,7 +201,7 @@ class MainActivity : Activity() {
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(4))
+            setPadding(dp(16), dp(40), dp(16), dp(4))
         }
         header.addView(TextView(this).apply {
             text = t("盒子装机助手", "BoxAdbInstaller")
@@ -417,7 +417,7 @@ class MainActivity : Activity() {
                 prefs.edit().putString("lastCommand", command).apply()
                 runCommand(command)
             }
-        }, rowParams(2f, 10))
+        }, rowParams(1f, 10))
         commandButtons.addView(secondaryButton(t("⭐ 收藏命令", "⭐ Save")) {
             val command = commandInput.text.toString().trim()
             if (command.isEmpty()) {
@@ -548,7 +548,7 @@ class MainActivity : Activity() {
         pageInstall.addView(helpCard)
 
         pageInstall.addView(TextView(this).apply {
-            text = t("盒子装机助手 v0.1.8 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.1.8 · Native Kotlin · Direct ADB, no servers")
+            text = t("盒子装机助手 v0.1.9 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.1.9 · Native Kotlin · Direct ADB, no servers")
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
