@@ -1,0 +1,107 @@
+# 改版本号推送到 master 时自动编译并发布 Release。
+# Release 正文读取 docs/release-notes/v<版本号>.md（中文更新日志）。
+# 正式签名密钥放在仓库 Secrets 里（绝不提交进仓库），需要四个：
+#   KEYSTORE_BASE64    签名文件 boxadb-release.jks 的 base64
+#   KEYSTORE_PASSWORD  签名文件密码
+#   KEY_ALIAS          密钥别名（boxadb）
+#   KEY_PASSWORD       密钥密码
+# 没配 Secrets 时工作流会直接报错停下，不会发布 debug 签名的包。
+name: Build and Release
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "app/build.gradle.kts"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 读取版本号
+        id: version
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: 检查该版本是否已发布
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 设置 JDK 17
+        if: steps.check.outputs.exists == 'false'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装 Android SDK 平台
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"
+
+      - name: 设置 Gradle
+        if: steps.check.outputs.exists == 'false'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: 还原正式签名密钥
+        if: steps.check.outputs.exists == 'false'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::仓库 Secrets 没配齐（KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD），停下不发布"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > boxadb-release.jks
+          {
+            echo "storeFile=boxadb-release.jks"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+
+      - name: 单元测试 + 编译
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          gradle --no-daemon testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk \
+            "BoxAdbInstaller-${{ steps.version.outputs.tag }}.apk"
+
+      - name: 发布 Release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="docs/release-notes/${{ steps.version.outputs.tag }}.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "${{ steps.version.outputs.tag }}" \
+              "BoxAdbInstaller-${{ steps.version.outputs.tag }}.apk" \
+              --title "盒子装机助手 ${{ steps.version.outputs.tag }}" \
+              --notes-file "$NOTES"
+          else
+            gh release create "${{ steps.version.outputs.tag }}" \
+              "BoxAdbInstaller-${{ steps.version.outputs.tag }}.apk" \
+              --title "盒子装机助手 ${{ steps.version.outputs.tag }}" \
+              --generate-notes
+          fi

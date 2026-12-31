@@ -1,0 +1,51 @@
+package app.boxadb
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AdbBoxTest {
+
+    @Test
+    fun validIpv4() {
+        assertTrue(AdbBox.isValidIpv4("192.168.1.100"))
+        assertTrue(AdbBox.isValidIpv4("10.0.0.1"))
+        assertTrue(AdbBox.isValidIpv4(" 172.16.0.255 "))
+    }
+
+    @Test
+    fun invalidIpv4() {
+        assertFalse(AdbBox.isValidIpv4(""))
+        assertFalse(AdbBox.isValidIpv4("192.168.1"))
+        assertFalse(AdbBox.isValidIpv4("192.168.1.256"))
+        assertFalse(AdbBox.isValidIpv4("192.168.1.a"))
+        assertFalse(AdbBox.isValidIpv4("192.168.1.1.1"))
+    }
+
+    @Test
+    fun progressFormatEscapesPercent() {
+        // 回归：v0.1.0 推送进度文字里 % 未转义，Formatter 抛
+        // UnknownFormatConversionException 导致真机闪退
+        val percent = 42
+        val text = "推送中 $percent%%（%.1f / %.1f MB，%.1f MB/s）"
+            .format(10.5, 25.0, 3.2)
+        assertTrue(text.startsWith("推送中 42%（10.5 / 25.0 MB"))
+    }
+
+    @Test
+    fun explainFailureTranslatesCommonErrors() {
+        assertTrue(
+            AdbBox.explainFailure("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]")
+                .contains("降级")
+        )
+        assertTrue(
+            AdbBox.explainFailure("Failure [INSTALL_FAILED_NO_MATCHING_ABIS: ...]")
+                .contains("arm64")
+        )
+        assertTrue(
+            AdbBox.explainFailure(
+                "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]"
+            ).contains("签名")
+        )
+    }
+}

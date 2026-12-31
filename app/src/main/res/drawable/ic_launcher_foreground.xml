@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 电视盒子 + 向下箭头：把应用装进盒子 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 电视屏幕 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,30 h64 a4,4 0 0 1 4,4 v34 a4,4 0 0 1 -4,4 h-64 a4,4 0 0 1 -4,-4 v-34 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#1565C0"
+        android:pathData="M24,36 h60 v30 h-60 z" />
+    <!-- 下载箭头 -->
+    <path
+        android:fillColor="#FFC107"
+        android:pathData="M49,40 h10 v12 h7 l-12,13 l-12,-13 h7 z" />
+    <!-- 底座 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44,76 h20 l4,6 h-28 z" />
+</vector>

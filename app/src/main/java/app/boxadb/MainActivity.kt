@@ -1,0 +1,749 @@
+package app.boxadb
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import dadb.Dadb
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+/**
+ * 盒子装机助手：手机上选 APK，一键通过无线 ADB 装到小米盒子。
+ * 界面用原生 View 代码搭建，不依赖任何 UI 框架，包小、启动快。
+ */
+class MainActivity : Activity() {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private lateinit var ipInput: EditText
+    private lateinit var portInput: EditText
+    private lateinit var statusText: TextView
+    private lateinit var foundContainer: LinearLayout
+    private lateinit var apkInfoText: TextView
+    private lateinit var replaceCheck: CheckBox
+    private lateinit var downgradeCheck: CheckBox
+    private lateinit var launchCheck: CheckBox
+    private lateinit var progressBar: ProgressBar
+    private lateinit var progressText: TextView
+    private lateinit var logText: TextView
+    private lateinit var logScroll: ScrollView
+    private val actionButtons = mutableListOf<Button>()
+    private lateinit var cancelButton: Button
+
+    private var selectedApk: File? = null
+    private var selectedPackage: String? = null
+    private var selectedLabel: String? = null
+
+    @Volatile
+    private var currentDadb: Dadb? = null
+
+    @Volatile
+    private var cancelled = false
+
+    private val prefs by lazy { getSharedPreferences("boxadb", Context.MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        installCrashLogger()
+        buildUi()
+        restoreInputs()
+        log("准备好了。先在盒子上打开 ADB 调试（见下方说明），手机和盒子连同一个 Wi-Fi。")
+        showPreviousCrash()
+        handleIncomingApk(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingApk(intent)
+    }
+
+    override fun onDestroy() {
+        runCatching { currentDadb?.close() }
+        executor.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ 界面
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            cornerRadius = dp(14).toFloat()
+        }
+        elevation = dp(2).toFloat()
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(14) }
+    }
+
+    private fun sectionTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 17f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(Color.rgb(21, 101, 192))
+        setPadding(0, 0, 0, dp(8))
+    }
+
+    private fun bodyText(text: String, size: Float = 14f): TextView = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(Color.rgb(55, 65, 81))
+        setLineSpacing(0f, 1.25f)
+    }
+
+    private fun primaryButton(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(21, 101, 192))
+                cornerRadius = dp(10).toFloat()
+            }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener { onClick() }
+            actionButtons.add(this)
+        }
+
+    private fun secondaryButton(text: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(Color.rgb(21, 101, 192))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(227, 238, 250))
+                cornerRadius = dp(10).toFloat()
+            }
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener { onClick() }
+            actionButtons.add(this)
+        }
+
+    private fun rowParams(weight: Float = 1f, endMarginDp: Int = 0) =
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight)
+            .apply { if (endMarginDp > 0) marginEnd = dp(endMarginDp) }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(20), dp(16), dp(24))
+        }
+
+        root.addView(TextView(this).apply {
+            text = "盒子装机助手"
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(17, 24, 39))
+        })
+        root.addView(bodyText("手机无线 ADB，一键把 APK 装到小米盒子，不用电脑、不用 U 盘。").apply {
+            setPadding(0, dp(4), 0, dp(16))
+        })
+
+        // ---- 连接盒子 ----
+        val connectCard = card()
+        connectCard.addView(sectionTitle("1 · 连接盒子"))
+        val ipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        ipInput = EditText(this).apply {
+            hint = "盒子 IP，如 192.168.1.100"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            textSize = 16f
+            setSingleLine()
+        }
+        portInput = EditText(this).apply {
+            hint = "端口"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            textSize = 16f
+            setSingleLine()
+            setText(AdbBox.DEFAULT_PORT.toString())
+        }
+        ipRow.addView(ipInput, rowParams(3f, 10))
+        ipRow.addView(portInput, rowParams(1f))
+        connectCard.addView(ipRow)
+
+        val connectButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        connectButtons.addView(
+            secondaryButton("自动搜索盒子") { scanLan() },
+            rowParams(1f, 10)
+        )
+        connectButtons.addView(
+            secondaryButton("测试连接") { testConnect() },
+            rowParams(1f)
+        )
+        connectCard.addView(connectButtons)
+
+        foundContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        connectCard.addView(foundContainer)
+
+        statusText = bodyText("还没连接。", 14f).apply { setPadding(0, dp(10), 0, 0) }
+        connectCard.addView(statusText)
+        root.addView(connectCard)
+
+        // ---- 选择 APK ----
+        val apkCard = card()
+        apkCard.addView(sectionTitle("2 · 选择要装的应用"))
+        apkCard.addView(primaryButton("选择 APK 文件") { pickApk() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        })
+        apkInfoText = bodyText("还没选文件。也可以在文件管理器里点 APK，选「盒子装机助手」打开。")
+            .apply { setPadding(0, dp(10), 0, 0) }
+        apkCard.addView(apkInfoText)
+
+        replaceCheck = CheckBox(this).apply {
+            text = "覆盖安装（保留原应用数据）"
+            isChecked = true
+        }
+        downgradeCheck = CheckBox(this).apply {
+            text = "允许降级安装（装旧版本覆盖新版本）"
+        }
+        launchCheck = CheckBox(this).apply {
+            text = "安装后在盒子上打开这个应用"
+        }
+        apkCard.addView(replaceCheck)
+        apkCard.addView(downgradeCheck)
+        apkCard.addView(launchCheck)
+        root.addView(apkCard)
+
+        // ---- 安装 ----
+        val installCard = card()
+        installCard.addView(sectionTitle("3 · 安装"))
+        installCard.addView(primaryButton("安装到盒子") { install() }.apply {
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        })
+        cancelButton = Button(this).apply {
+            text = "取消"
+            textSize = 15f
+            visibility = View.GONE
+            setOnClickListener { cancelCurrent() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        installCard.addView(cancelButton)
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        installCard.addView(progressBar)
+        progressText = bodyText("").apply { setPadding(0, dp(6), 0, 0) }
+        installCard.addView(progressText)
+        root.addView(installCard)
+
+        // ---- 日志 ----
+        val logCard = card()
+        logCard.addView(sectionTitle("日志"))
+        logText = TextView(this).apply {
+            textSize = 12.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(55, 65, 81))
+            setLineSpacing(0f, 1.2f)
+        }
+        logScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(180)
+            )
+            addView(logText)
+        }
+        logCard.addView(logScroll)
+        val logButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        logButtons.addView(secondaryButton("复制日志") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("boxadb-log", logText.text))
+            toast("日志已复制")
+        }, rowParams(1f, 10))
+        logButtons.addView(secondaryButton("清空") { logText.text = "" }, rowParams(1f))
+        logCard.addView(logButtons)
+        root.addView(logCard)
+
+        // ---- 说明 ----
+        val helpCard = card()
+        helpCard.addView(sectionTitle("盒子上要先打开 ADB 调试（只做一次）"))
+        helpCard.addView(
+            bodyText(
+                "1. 小米盒子：设置 → 账号与安全 → ADB 调试，打开。\n" +
+                    "   （有的系统在 设置 → 关于 → 连点「版本号」7 次，\n" +
+                    "    再到 设置 → 开发者选项 里打开 ADB/网络调试。）\n" +
+                    "2. 同一页把「允许安装未知来源应用」也打开。\n" +
+                    "3. 盒子 IP 在 设置 → 网络 里能看到；\n" +
+                    "   也可以点上面「自动搜索盒子」让 App 自己找。\n" +
+                    "4. 第一次连接时电视会弹「允许 USB 调试吗」，\n" +
+                    "   勾上「一律允许使用这台计算机进行调试」，点允许。\n" +
+                    "5. 安装时电视若弹安装确认，用遥控器点允许即可。"
+            )
+        )
+        root.addView(helpCard)
+
+        root.addView(TextView(this).apply {
+            text = "盒子装机助手 v0.1.2 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(156, 163, 175))
+        })
+
+        setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    // ------------------------------------------------------------------ 状态
+
+    private fun restoreInputs() {
+        prefs.getString("ip", null)?.let { ipInput.setText(it) }
+        prefs.getString("port", null)?.let { portInput.setText(it) }
+        replaceCheck.isChecked = prefs.getBoolean("replace", true)
+        downgradeCheck.isChecked = prefs.getBoolean("downgrade", false)
+        launchCheck.isChecked = prefs.getBoolean("launch", false)
+    }
+
+    private fun saveInputs() {
+        prefs.edit()
+            .putString("ip", ipInput.text.toString().trim())
+            .putString("port", portInput.text.toString().trim())
+            .putBoolean("replace", replaceCheck.isChecked)
+            .putBoolean("downgrade", downgradeCheck.isChecked)
+            .putBoolean("launch", launchCheck.isChecked)
+            .apply()
+    }
+
+    private fun setBusy(busy: Boolean) {
+        actionButtons.forEach { it.isEnabled = !busy }
+        cancelButton.visibility = if (busy) View.VISIBLE else View.GONE
+        if (busy) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            progressBar.visibility = View.GONE
+        }
+    }
+
+    private fun setStatus(text: String) {
+        mainHandler.post { statusText.text = text }
+    }
+
+    private fun log(message: String) {
+        mainHandler.post {
+            val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            logText.append("[$time] $message\n")
+            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun toast(message: String) {
+        mainHandler.post { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun cancelCurrent() {
+        cancelled = true
+        log("正在取消…（如果电视上正弹着允许调试的窗口，点拒绝或允许都能让它结束）")
+        runCatching { currentDadb?.close() }
+    }
+
+    /** 校验并取出 IP/端口，填错时提示并返回 null。 */
+    private fun readTarget(): Pair<String, Int>? {
+        val ip = ipInput.text.toString().trim()
+        val port = portInput.text.toString().trim().toIntOrNull()
+        if (!AdbBox.isValidIpv4(ip)) {
+            toast("IP 填得不对，应该是像 192.168.1.100 这样四段数字")
+            ipInput.requestFocus()
+            return null
+        }
+        if (port == null || port !in 1..65535) {
+            toast("端口不对，小米盒子一般是 5555")
+            portInput.requestFocus()
+            return null
+        }
+        saveInputs()
+        return ip to port
+    }
+
+    // ------------------------------------------------------------------ 搜索 / 测试
+
+    private fun scanLan() {
+        val port = portInput.text.toString().trim().toIntOrNull() ?: AdbBox.DEFAULT_PORT
+        setBusy(true)
+        cancelled = false
+        foundContainer.removeAllViews()
+        setStatus("正在搜索局域网里开了 ADB 的设备…")
+        log("开始搜索局域网（端口 $port）…")
+        executor.execute {
+            try {
+                val found = AdbBox.scanLan(port)
+                mainHandler.post {
+                    setBusy(false)
+                    if (found.isEmpty()) {
+                        setStatus("没搜到。确认盒子已打开 ADB 调试，且和手机在同一个 Wi-Fi（不要开访客网络/AP 隔离）。")
+                        log("搜索完成：没找到开了 $port 端口的设备。")
+                    } else {
+                        setStatus("搜到 ${found.size} 台，点一下就填好并测试连接：")
+                        log("搜索完成：${found.joinToString("、")}")
+                        found.forEach { ip ->
+                            foundContainer.addView(
+                                secondaryButton("📺  $ip") {
+                                    ipInput.setText(ip)
+                                    saveInputs()
+                                    testConnect()
+                                }.apply {
+                                    layoutParams = LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT
+                                    ).apply { topMargin = dp(8) }
+                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                }
+                            )
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                mainHandler.post { setBusy(false) }
+                setStatus("搜索失败：${e.message}")
+                log("搜索失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    private fun testConnect() {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus("连接 $ip:$port 中…第一次连接请看电视，点「允许」。")
+        log("测试连接 $ip:$port …")
+        executor.execute {
+            var dadb: Dadb? = null
+            try {
+                dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
+                currentDadb = dadb
+                val info = AdbBox.deviceInfo(dadb)
+                setStatus("✅ 已连上：$info（$ip:$port）")
+                log("连接成功：$info")
+            } catch (e: Throwable) {
+                if (cancelled) {
+                    setStatus("已取消。")
+                    log("测试连接已取消。")
+                } else {
+                    setStatus("❌ 连接失败：${e.message}")
+                    log("连接失败：${e.javaClass.simpleName}: ${e.message}")
+                }
+            } finally {
+                runCatching { dadb?.close() }
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 选 APK
+
+    private fun pickApk() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/vnd.android.package-archive", "application/octet-stream")
+            )
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_PICK_APK)
+        } catch (e: Throwable) {
+            toast("打不开文件选择器：${e.message}")
+        }
+    }
+
+    @Deprecated("原生 Activity 的文件选择回调")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PICK_APK && resultCode == RESULT_OK) {
+            data?.data?.let { importApk(it) }
+        }
+    }
+
+    /** 从其他 App 打开/分享过来的 APK。 */
+    private fun handleIncomingApk(intent: Intent?) {
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (uri != null) importApk(uri)
+    }
+
+    /** 把选中的 APK 复制到 App 缓存里（ADB 推送需要一个真实文件），并解析包信息。 */
+    private fun importApk(uri: Uri) {
+        setBusy(true)
+        progressBar.visibility = View.VISIBLE
+        progressBar.isIndeterminate = true
+        progressText.text = "正在读取 APK…"
+        executor.execute {
+            try {
+                var displayName = "selected.apk"
+                var declaredSize = -1L
+                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            cursor.getString(nameIdx)?.let { displayName = it }
+                        }
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            declaredSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+                val dest = File(cacheDir, "selected.apk")
+                val input = contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("读不到这个文件")
+                input.use { ins ->
+                    dest.outputStream().use { out ->
+                        val buffer = ByteArray(256 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            val read = ins.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            copied += read
+                            val mb = copied / 1024.0 / 1024.0
+                            mainHandler.post {
+                                progressText.text =
+                                    "正在读取 APK…已读 %.1f MB".format(mb)
+                            }
+                        }
+                    }
+                }
+                if (dest.length() == 0L) throw IllegalStateException("文件是空的")
+
+                // 解析包名/版本，顺便验证它真的是 APK
+                val info = packageManager.getPackageArchiveInfo(dest.absolutePath, 0)
+                val label: String?
+                val pkg: String?
+                val version: String?
+                if (info != null) {
+                    info.applicationInfo?.let { appInfo ->
+                        appInfo.sourceDir = dest.absolutePath
+                        appInfo.publicSourceDir = dest.absolutePath
+                    }
+                    label = info.applicationInfo?.loadLabel(packageManager)?.toString()
+                    pkg = info.packageName
+                    version = info.versionName
+                } else {
+                    label = null; pkg = null; version = null
+                }
+
+                mainHandler.post {
+                    selectedApk = dest
+                    selectedPackage = pkg
+                    selectedLabel = label
+                    val sizeMb = dest.length() / 1024.0 / 1024.0
+                    apkInfoText.text = buildString {
+                        append("📦 ").append(label ?: displayName)
+                        if (version != null) append("  v").append(version)
+                        append("\n文件：").append(displayName)
+                        append("\n大小：%.1f MB".format(sizeMb))
+                        if (pkg != null) append("\n包名：").append(pkg)
+                        if (info == null) append("\n⚠️ 没解析出包信息，可能不是完整 APK，安装时盒子会报错。")
+                    }
+                    progressText.text = ""
+                    setBusy(false)
+                }
+                log(
+                    "已选 APK：$displayName（%.1f MB）".format(dest.length() / 1024.0 / 1024.0) +
+                        (pkg?.let { "，包名 $it" } ?: "")
+                )
+                if (declaredSize > 0 && declaredSize != dest.length()) {
+                    log("提醒：文件声明大小和实际读取不一致，可能没下完整。")
+                }
+            } catch (e: Throwable) {
+                mainHandler.post {
+                    progressText.text = ""
+                    setBusy(false)
+                }
+                toast("读取 APK 失败：${e.message}")
+                log("读取 APK 失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 安装
+
+    private fun install() {
+        val (ip, port) = readTarget() ?: return
+        val apk = selectedApk
+        if (apk == null || !apk.exists()) {
+            toast("先选一个 APK 文件")
+            return
+        }
+        val replace = replaceCheck.isChecked
+        val downgrade = downgradeCheck.isChecked
+        val launchAfter = launchCheck.isChecked
+        val pkg = selectedPackage
+        val label = selectedLabel ?: apk.name
+
+        setBusy(true)
+        cancelled = false
+        progressBar.visibility = View.VISIBLE
+        progressBar.isIndeterminate = true
+        progressText.text = "连接盒子中…第一次连接请看电视，点「允许」。"
+        log("开始安装「$label」到 $ip:$port …")
+
+        executor.execute {
+            try {
+                // 第一条连接带超时，专门完成授权（电视弹窗）并确认设备；
+                // 第二条连接不设超时，专心推送+安装，大包也不会被超时打断。
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000).use { dadb ->
+                    currentDadb = dadb
+                    val info = AdbBox.deviceInfo(dadb)
+                    setStatus("✅ 已连上：$info（$ip:$port）")
+                    log("已连上 $info，开始推送…")
+                }
+                if (cancelled) throw InterruptedException("cancelled")
+
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 0).use { dadb ->
+                    currentDadb = dadb
+                    val startAt = System.currentTimeMillis()
+                    mainHandler.post {
+                        progressBar.isIndeterminate = false
+                        progressBar.progress = 0
+                    }
+                    val output = AdbBox.installApk(dadb, apk, replace, downgrade) { sent, total ->
+                        val percent = if (total > 0) (sent * 100 / total).toInt() else 0
+                        val elapsedSec = (System.currentTimeMillis() - startAt) / 1000.0
+                        val speedMb = if (elapsedSec > 0.2) {
+                            sent / 1024.0 / 1024.0 / elapsedSec
+                        } else 0.0
+                        mainHandler.post {
+                            progressBar.progress = percent
+                            // 注意：百分号要写 %% 转义，否则 Formatter 会把 %（ 当格式符崩掉
+                            progressText.text =
+                                "推送中 $percent%%（%.1f / %.1f MB，%.1f MB/s）".format(
+                                    sent / 1024.0 / 1024.0,
+                                    total / 1024.0 / 1024.0,
+                                    speedMb
+                                )
+                        }
+                    }
+                    mainHandler.post {
+                        progressBar.progress = 100
+                        progressText.text = "盒子正在安装…电视若弹确认，请用遥控器点允许。"
+                    }
+                    log("安装输出：$output")
+                    if (output.contains("Success")) {
+                        setStatus("🎉 安装成功：「$label」已经装到盒子上了。")
+                        log("安装成功 🎉")
+                        toast("安装成功")
+                        if (launchAfter && pkg != null) {
+                            val opened = AdbBox.launchApp(dadb, pkg)
+                            log(if (opened) "已在盒子上打开「$label」。" else "没能自动打开，去盒子桌面找它吧。")
+                        }
+                    } else {
+                        val explained = AdbBox.explainFailure(output)
+                        setStatus("❌ 安装失败。$explained")
+                        log("安装失败：$explained")
+                        toast("安装失败，看日志")
+                    }
+                }
+            } catch (e: Throwable) {
+                if (cancelled || e is InterruptedException) {
+                    setStatus("已取消。")
+                    log("安装已取消。")
+                } else {
+                    setStatus("❌ 出错：${e.message}")
+                    log("出错：${e.javaClass.simpleName}: ${e.message}\n" + e.stackTraceToString().lines().take(8).joinToString("\n"))
+                }
+            } finally {
+                currentDadb = null
+                mainHandler.post {
+                    progressText.text = ""
+                    setBusy(false)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 其他
+
+    /** 上次如果崩溃过，把崩溃记录显示到日志区，方便复制发出来排查。 */
+    private fun showPreviousCrash() {
+        val file = File(filesDir, "crash-latest.txt")
+        if (!file.exists()) return
+        val text = runCatching { file.readText() }.getOrNull() ?: return
+        if (text.isBlank()) return
+        log("⚠️ 上次崩溃记录（点「复制日志」发给我）：\n" + text.take(3000))
+        file.delete()
+    }
+
+    /** 崩溃时把日志写到文件，方便排查（文件在 App 私有目录 crash-latest.txt）。 */
+    private fun installCrashLogger() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                File(filesDir, "crash-latest.txt").writeText(
+                    "${Date()}\nthread=${thread.name}\n" +
+                        error.stackTraceToString()
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    companion object {
+        private const val REQUEST_PICK_APK = 1001
+    }
+}

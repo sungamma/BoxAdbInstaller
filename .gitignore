@@ -1,0 +1,23 @@
+# Gradle / Android 构建产物
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+
+# 签名与密钥（绝不入库）
+*.jks
+*.keystore
+keystore.properties
+adbkey
+adbkey.pub
+
+# 本地测试结果
+test-results/
+
+# 本地保管文件（绝不入库）
+KEYSTORE_BASE64.txt
+UPLOAD-GUIDE.txt
