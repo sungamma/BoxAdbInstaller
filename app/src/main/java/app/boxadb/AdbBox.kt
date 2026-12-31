@@ -156,6 +156,29 @@ object AdbBox {
         }
     }
 
+    /** 遥控器按键命令（Android KeyEvent 代码：3 主页、4 返回、19-22 方向、23 确认等）。 */
+    fun keyEventCommand(keyCode: Int): String = "input keyevent $keyCode"
+
+    /**
+     * 把文字发到盒子当前输入框。adb input text 的规矩：空格写成 %s，
+     * 特殊字符要用单引号包住。中文等非 ASCII 字符 input text 不支持，
+     * 盒子若装了 ADBKeyboard 输入法可走广播，这里先只保证英文/数字/符号。
+     */
+    fun inputTextCommand(text: String): String {
+        val escaped = text.replace(" ", "%s").replace("'", "'\\''")
+        return "input text '$escaped'"
+    }
+
+    /** 应用管理动作对应的命令。action: force-stop / clear / uninstall / disable / enable */
+    fun appActionCommand(action: String, packageName: String): String = when (action) {
+        "force-stop" -> "am force-stop $packageName"
+        "clear" -> "pm clear $packageName"
+        "uninstall" -> "pm uninstall $packageName"
+        "disable" -> "pm disable-user --user 0 $packageName"
+        "enable" -> "pm enable $packageName"
+        else -> throw IllegalArgumentException("未知动作：$action")
+    }
+
     /** 解析 `pm list packages` 的输出，取出包名列表（已排序）。 */
     fun parsePackageList(output: String): List<String> =
         output.lines()

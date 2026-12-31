@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var progressText: TextView
     private lateinit var commandInput: EditText
+    private lateinit var remoteTextInput: EditText
     private lateinit var packagesContainer: LinearLayout
     private lateinit var logText: TextView
     private lateinit var logScroll: ScrollView
@@ -65,6 +66,13 @@ class MainActivity : Activity() {
 
     @Volatile
     private var currentDadb: Dadb? = null
+
+    /** 遥控器专用长连接：按键要快，不能每次都重新连接。 */
+    @Volatile
+    private var remoteDadb: Dadb? = null
+
+    @Volatile
+    private var remoteTarget: String? = null
 
     @Volatile
     private var cancelled = false
@@ -89,6 +97,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         runCatching { currentDadb?.close() }
+        runCatching { remoteDadb?.close() }
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -350,6 +359,47 @@ class MainActivity : Activity() {
         })
         root.addView(commandCard)
 
+        // ---- 遥控器 ----
+        val remoteCard = card()
+        remoteCard.addView(sectionTitle("5 · 遥控器"))
+        remoteCard.addView(bodyText("手机当遥控器用：方向、确认、返回、主页、音量。盒子上搜索打字时，在下面输入文字发送过去（英文/数字/符号）。"))
+
+        fun remoteRow(vararg keys: Pair<String, Int>) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            keys.forEachIndexed { index, (label, code) ->
+                row.addView(
+                    secondaryButton(label) { sendKey(code, label) },
+                    rowParams(1f, if (index < keys.size - 1) 8 else 0)
+                )
+            }
+            remoteCard.addView(row)
+        }
+        // KeyEvent 代码：19 上 20 下 21 左 22 右 23 确认 4 返回 3 主页 82 菜单
+        // 24 音量+ 25 音量- 164 静音 26 电源 85 播放/暂停
+        remoteRow("↑" to 19)
+        remoteRow("←" to 21, "确认" to 23, "→" to 22)
+        remoteRow("↓" to 20)
+        remoteRow("返回" to 4, "主页" to 3, "菜单" to 82)
+        remoteRow("音量-" to 25, "静音" to 164, "音量+" to 24)
+        remoteRow("播放/暂停" to 85, "电源" to 26)
+
+        val textRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        remoteTextInput = EditText(this).apply {
+            hint = "要发到盒子的文字"
+            textSize = 15f
+            setSingleLine()
+        }
+        textRow.addView(remoteTextInput, rowParams(3f, 10))
+        textRow.addView(primaryButton("发送") { sendText() }, rowParams(1f))
+        remoteCard.addView(textRow)
+        root.addView(remoteCard)
+
         // ---- 日志 ----
         val logCard = card()
         logCard.addView(sectionTitle("日志"))
@@ -398,7 +448,7 @@ class MainActivity : Activity() {
         root.addView(helpCard)
 
         root.addView(TextView(this).apply {
-            text = "盒子装机助手 v0.1.3 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+            text = "盒子装机助手 v0.1.4 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -864,18 +914,15 @@ class MainActivity : Activity() {
                         setStatus("盒子上没找到自己安装的应用。")
                         log("应用列表为空。")
                     } else {
-                        setStatus("盒子上有 ${packages.size} 个自己装的应用，点包名可以卸载：")
-                        log("共 ${packages.size} 个应用，点下面的包名卸载。")
+                        setStatus("盒子上有 ${packages.size} 个自己装的应用，点包名管理它：")
+                        log("共 ${packages.size} 个应用，点下面的包名打开管理菜单。")
                         packagesContainer.addView(
-                            bodyText("点包名卸载（会先确认）：", 13f)
+                            bodyText("点包名管理（打开/强停/清数据/卸载/禁用）：", 13f)
                                 .apply { setPadding(0, dp(10), 0, 0) }
                         )
                         packages.forEach { pkg ->
                             packagesContainer.addView(
-                                secondaryButton(pkg) {
-                                    commandInput.setText("pm uninstall $pkg")
-                                    runCommand("pm uninstall $pkg")
-                                }.apply {
+                                secondaryButton(pkg) { showAppMenu(pkg) }.apply {
                                     textSize = 13f
                                     typeface = Typeface.MONOSPACE
                                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -902,6 +949,115 @@ class MainActivity : Activity() {
                 mainHandler.post { setBusy(false) }
             }
         }
+    }
+
+    /** 点应用包名弹管理菜单：打开 / 强行停止 / 清除数据 / 卸载 / 禁用 / 启用。 */
+    private fun showAppMenu(pkg: String) {
+        val actions = arrayOf(
+            "打开应用", "强行停止", "清除数据", "卸载", "禁用", "启用"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(pkg)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> {
+                        val (ip, port) = readTarget() ?: return@setItems
+                        setBusy(true)
+                        log("在盒子上打开 $pkg …")
+                        executor.execute {
+                            var dadb: Dadb? = null
+                            try {
+                                dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
+                                currentDadb = dadb
+                                val opened = AdbBox.launchApp(dadb, pkg)
+                                log(if (opened) "已打开 $pkg" else "没能打开 $pkg，去盒子桌面找它吧。")
+                                setStatus(if (opened) "✅ 已在盒子上打开应用。" else "❌ 没能打开，看日志。")
+                            } catch (e: Throwable) {
+                                setStatus("❌ 打开失败：${e.message}")
+                                log("打开失败：${e.javaClass.simpleName}: ${e.message}")
+                            } finally {
+                                runCatching { dadb?.close() }
+                                currentDadb = null
+                                mainHandler.post { setBusy(false) }
+                            }
+                        }
+                    }
+                    1 -> runCommand(AdbBox.appActionCommand("force-stop", pkg))
+                    2 -> runCommand(AdbBox.appActionCommand("clear", pkg))
+                    3 -> runCommand(AdbBox.appActionCommand("uninstall", pkg))
+                    4 -> runCommand(AdbBox.appActionCommand("disable", pkg))
+                    5 -> runCommand(AdbBox.appActionCommand("enable", pkg))
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 遥控器按键：复用长连接，断了自动重连一次。电源键先确认。 */
+    private fun sendKey(keyCode: Int, label: String) {
+        if (keyCode == 26) {
+            AlertDialog.Builder(this)
+                .setTitle("确认按电源键？")
+                .setMessage("盒子会待机或唤醒。待机后 ADB 调试可能被关掉，再连不上时去盒子设置里重新打开。")
+                .setPositiveButton("按电源") { _, _ -> doSendKey(keyCode, label) }
+                .setNegativeButton("取消", null)
+                .show()
+        } else {
+            doSendKey(keyCode, label)
+        }
+    }
+
+    private fun doSendKey(keyCode: Int, label: String) {
+        val (ip, port) = readTarget() ?: return
+        executor.execute {
+            try {
+                val dadb = remoteConnection(ip, port)
+                AdbBox.runCommand(dadb, AdbBox.keyEventCommand(keyCode))
+                setStatus("🎮 已发送按键：$label")
+            } catch (e: Throwable) {
+                runCatching { remoteDadb?.close() }
+                remoteDadb = null
+                remoteTarget = null
+                setStatus("❌ 按键发送失败：${e.message}")
+                log("遥控器按键失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    private fun sendText() {
+        val text = remoteTextInput.text.toString()
+        if (text.isEmpty()) {
+            toast("先输入要发送的文字")
+            return
+        }
+        val (ip, port) = readTarget() ?: return
+        executor.execute {
+            try {
+                val dadb = remoteConnection(ip, port)
+                AdbBox.runCommand(dadb, AdbBox.inputTextCommand(text))
+                setStatus("✅ 文字已发送到盒子。")
+                log("已发送文字：$text")
+                mainHandler.post { remoteTextInput.setText("") }
+            } catch (e: Throwable) {
+                runCatching { remoteDadb?.close() }
+                remoteDadb = null
+                remoteTarget = null
+                setStatus("❌ 文字发送失败：${e.message}")
+                log("发送文字失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    /** 遥控器长连接：目标没变就复用，变了就重连。 */
+    private fun remoteConnection(ip: String, port: Int): Dadb {
+        val target = "$ip:$port"
+        val existing = remoteDadb
+        if (existing != null && remoteTarget == target) return existing
+        runCatching { existing?.close() }
+        val dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
+        remoteDadb = dadb
+        remoteTarget = target
+        return dadb
     }
 
     // ------------------------------------------------------------------ 其他

@@ -79,4 +79,19 @@ class AdbBoxTest {
         )
         assertEquals(emptyList<String>(), AdbBox.parsePackageList(""))
     }
+
+    @Test
+    fun remoteAndAppActionCommands() {
+        assertEquals("input keyevent 23", AdbBox.keyEventCommand(23))
+        assertEquals("input text 'hello%sworld'", AdbBox.inputTextCommand("hello world"))
+        assertEquals("am force-stop com.example.app", AdbBox.appActionCommand("force-stop", "com.example.app"))
+        assertEquals("pm clear com.example.app", AdbBox.appActionCommand("clear", "com.example.app"))
+        assertEquals(
+            "pm disable-user --user 0 com.example.app",
+            AdbBox.appActionCommand("disable", "com.example.app")
+        )
+        // 禁用/清数据/卸载都应触发确认弹窗
+        assertNotNull(AdbBox.dangerousCommandReason(AdbBox.appActionCommand("disable", "com.example.app")))
+        assertNotNull(AdbBox.dangerousCommandReason(AdbBox.appActionCommand("clear", "com.example.app")))
+    }
 }
