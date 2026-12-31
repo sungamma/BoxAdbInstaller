@@ -57,7 +57,8 @@ Secrets 读取）。自己克隆编译时没有密钥会自动退回 debug 签�
 
 ## 说明
 
-- 只支持单个 APK 文件；.apks / .xapk 分包格式暂不支持。
+- 支持单个 APK 和 .apks / .xapk 分包（obb 数据包一并推送）。
+- 自动检查更新：启动时查 GitHub 最新版，有新版弹窗下载覆盖安装。
 - 盒子架构是 arm64-v8a，选 APK 时优先 arm64 或 universal 包。
 
 ## 许可证
