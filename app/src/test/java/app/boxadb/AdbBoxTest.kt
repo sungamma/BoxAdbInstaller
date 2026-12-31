@@ -109,4 +109,15 @@ class AdbBoxTest {
             AdbBox.parseDevices("|192.168.1.5|5555")
         )
     }
+
+    @Test
+    fun compareVersionsAndSplitDetect() {
+        assertTrue(AdbBox.compareVersions("v0.1.6", "0.1.5") > 0)
+        assertTrue(AdbBox.compareVersions("0.2.0", "0.1.9") > 0)
+        assertEquals(0, AdbBox.compareVersions("v0.1.6", "0.1.6"))
+        assertTrue(AdbBox.compareVersions("0.1.5", "v0.1.6") < 0)
+        assertTrue(AdbBox.isSplitPackage("game.apks"))
+        assertTrue(AdbBox.isSplitPackage("game.XAPK"))
+        assertFalse(AdbBox.isSplitPackage("app.apk"))
+    }
 }

@@ -68,6 +68,8 @@ class MainActivity : Activity() {
     private lateinit var cancelButton: Button
 
     private var selectedApk: File? = null
+    private var selectedSplits: List<File> = emptyList()
+    private var selectedObbs: List<File> = emptyList()
     private var selectedPackage: String? = null
     private var selectedLabel: String? = null
 
@@ -94,6 +96,7 @@ class MainActivity : Activity() {
         log("准备好了。先在盒子上打开 ADB 调试（见下方说明），手机和盒子连同一个 Wi-Fi。")
         showPreviousCrash()
         handleIncomingApk(intent)
+        checkUpdate(manual = false)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -475,10 +478,16 @@ class MainActivity : Activity() {
                     "5. 安装时电视若弹安装确认，用遥控器点允许即可。"
             )
         )
+        helpCard.addView(secondaryButton("检查更新") { checkUpdate(manual = true) }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        })
         root.addView(helpCard)
 
         root.addView(TextView(this).apply {
-            text = "盒子装机助手 v0.1.5 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+            text = "盒子装机助手 v0.1.6 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -855,15 +864,55 @@ class MainActivity : Activity() {
                 }
                 if (dest.length() == 0L) throw IllegalStateException("文件是空的")
 
+                // 分包格式 .apks/.xapk：解压出里面的多个 APK（和可能的 obb 数据包）
+                var splitFiles: List<File> = emptyList()
+                var obbFiles: List<File> = emptyList()
+                var parseTarget = dest
+                if (AdbBox.isSplitPackage(displayName)) {
+                    val splitDir = File(cacheDir, "splits").apply {
+                        deleteRecursively(); mkdirs()
+                    }
+                    val obbDir = File(cacheDir, "obb").apply {
+                        deleteRecursively(); mkdirs()
+                    }
+                    java.util.zip.ZipInputStream(dest.inputStream().buffered()).use { zip ->
+                        var entry = zip.nextEntry
+                        while (entry != null) {
+                            val entryName = entry.name.substringAfterLast("/")
+                            val targetDir = when {
+                                entryName.endsWith(".apk", true) -> splitDir
+                                entryName.endsWith(".obb", true) -> obbDir
+                                else -> null
+                            }
+                            if (targetDir != null && entryName.isNotEmpty()) {
+                                File(targetDir, entryName).outputStream().use { out ->
+                                    zip.copyTo(out)
+                                }
+                            }
+                            entry = zip.nextEntry
+                        }
+                    }
+                    splitFiles = splitDir.listFiles()?.filter { it.length() > 0 }
+                        ?.sortedByDescending { it.length() } ?: emptyList()
+                    obbFiles = obbDir.listFiles()?.filter { it.length() > 0 } ?: emptyList()
+                    if (splitFiles.isEmpty()) {
+                        throw IllegalStateException("分包里没找到 APK 文件")
+                    }
+                    parseTarget = splitFiles.firstOrNull { it.name == "base.apk" }
+                        ?: splitFiles.first()
+                    log("分包解压完成：${splitFiles.size} 个 APK" +
+                        if (obbFiles.isNotEmpty()) "，${obbFiles.size} 个 obb 数据包" else "")
+                }
+
                 // 解析包名/版本，顺便验证它真的是 APK
-                val info = packageManager.getPackageArchiveInfo(dest.absolutePath, 0)
+                val info = packageManager.getPackageArchiveInfo(parseTarget.absolutePath, 0)
                 val label: String?
                 val pkg: String?
                 val version: String?
                 if (info != null) {
                     info.applicationInfo?.let { appInfo ->
-                        appInfo.sourceDir = dest.absolutePath
-                        appInfo.publicSourceDir = dest.absolutePath
+                        appInfo.sourceDir = parseTarget.absolutePath
+                        appInfo.publicSourceDir = parseTarget.absolutePath
                     }
                     label = info.applicationInfo?.loadLabel(packageManager)?.toString()
                     pkg = info.packageName
@@ -873,7 +922,9 @@ class MainActivity : Activity() {
                 }
 
                 mainHandler.post {
-                    selectedApk = dest
+                    selectedApk = if (splitFiles.isEmpty()) dest else null
+                    selectedSplits = splitFiles
+                    selectedObbs = obbFiles
                     selectedPackage = pkg
                     selectedLabel = label
                     val sizeMb = dest.length() / 1024.0 / 1024.0
@@ -882,6 +933,10 @@ class MainActivity : Activity() {
                         if (version != null) append("  v").append(version)
                         append("\n文件：").append(displayName)
                         append("\n大小：%.1f MB".format(sizeMb))
+                        if (splitFiles.isNotEmpty()) {
+                            append("\n分包：${splitFiles.size} 个 APK")
+                            if (obbFiles.isNotEmpty()) append(" + ${obbFiles.size} 个 obb 数据包")
+                        }
                         if (pkg != null) append("\n包名：").append(pkg)
                         if (info == null) append("\n⚠️ 没解析出包信息，可能不是完整 APK，安装时盒子会报错。")
                     }
@@ -911,7 +966,9 @@ class MainActivity : Activity() {
     private fun install() {
         val (ip, port) = readTarget() ?: return
         val apk = selectedApk
-        if (apk == null || !apk.exists()) {
+        val splits = selectedSplits
+        val obbs = selectedObbs
+        if ((apk == null || !apk.exists()) && splits.isEmpty()) {
             toast("先选一个 APK 文件")
             return
         }
@@ -919,7 +976,7 @@ class MainActivity : Activity() {
         val downgrade = downgradeCheck.isChecked
         val launchAfter = launchCheck.isChecked
         val pkg = selectedPackage
-        val label = selectedLabel ?: apk.name
+        val label = selectedLabel ?: apk?.name ?: "分包应用"
 
         setBusy(true)
         cancelled = false
@@ -947,7 +1004,7 @@ class MainActivity : Activity() {
                         progressBar.isIndeterminate = false
                         progressBar.progress = 0
                     }
-                    val output = AdbBox.installApk(dadb, apk, replace, downgrade) { sent, total ->
+                    val onProgress: (Long, Long) -> Unit = { sent, total ->
                         val percent = if (total > 0) (sent * 100 / total).toInt() else 0
                         val elapsedSec = (System.currentTimeMillis() - startAt) / 1000.0
                         val speedMb = if (elapsedSec > 0.2) {
@@ -964,6 +1021,11 @@ class MainActivity : Activity() {
                                 )
                         }
                     }
+                    val output = if (splits.isNotEmpty()) {
+                        AdbBox.installMultipleApks(dadb, splits, replace, downgrade, onProgress)
+                    } else {
+                        AdbBox.installApk(dadb, apk!!, replace, downgrade, onProgress)
+                    }
                     mainHandler.post {
                         progressBar.progress = 100
                         progressText.text = "盒子正在安装…电视若弹确认，请用遥控器点允许。"
@@ -973,6 +1035,15 @@ class MainActivity : Activity() {
                         setStatus("🎉 安装成功：「$label」已经装到盒子上了。")
                         log("安装成功 🎉")
                         toast("安装成功")
+                        if (obbs.isNotEmpty() && pkg != null) {
+                            log("正在把 obb 数据包推到盒子…")
+                            val obbDir = "/sdcard/Android/obb/$pkg"
+                            dadb.shell("mkdir -p $obbDir")
+                            obbs.forEach { obb ->
+                                dadb.push(obb, "$obbDir/${obb.name}", 420, obb.lastModified())
+                                log("obb 已推送：${obb.name}")
+                            }
+                        }
                         if (launchAfter && pkg != null) {
                             val opened = AdbBox.launchApp(dadb, pkg)
                             log(if (opened) "已在盒子上打开「$label」。" else "没能自动打开，去盒子桌面找它吧。")
@@ -1219,6 +1290,140 @@ class MainActivity : Activity() {
         remoteDadb = dadb
         remoteTarget = target
         return dadb
+    }
+
+    // ------------------------------------------------------------------ 自动更新
+
+    /** 查 GitHub 最新 Release，有新版弹窗下载安装。启动时静默查，手动点才报结果。 */
+    private fun checkUpdate(manual: Boolean) {
+        executor.execute {
+            try {
+                val current = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+                val conn = java.net.URL(
+                    "https://api.github.com/repos/sungamma/BoxAdbInstaller/releases/latest"
+                ).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                val json = org.json.JSONObject(
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                )
+                val tag = json.optString("tag_name")
+                val body = json.optString("body")
+                var apkUrl: String? = null
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        if (asset.optString("name").endsWith(".apk")) {
+                            apkUrl = asset.optString("browser_download_url")
+                        }
+                    }
+                }
+                if (tag.isNotEmpty() && apkUrl != null &&
+                    AdbBox.compareVersions(tag, current) > 0
+                ) {
+                    mainHandler.post {
+                        AlertDialog.Builder(this)
+                            .setTitle("有新版本 $tag")
+                            .setMessage(
+                                "当前版本 v$current。\n\n" + body.take(600)
+                            )
+                            .setPositiveButton("立即更新") { _, _ ->
+                                downloadAndInstall(apkUrl, tag)
+                            }
+                            .setNegativeButton("以后再说", null)
+                            .show()
+                    }
+                    log("发现新版本 $tag（当前 v$current）")
+                } else if (manual) {
+                    toast("已经是最新版本 v$current")
+                    log("检查更新：已是最新 v$current")
+                }
+            } catch (e: Throwable) {
+                if (manual) {
+                    toast("检查更新失败：${e.message}")
+                }
+                log("检查更新失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+    }
+
+    /** 下载新版 APK 到下载目录，然后拉起系统安装器覆盖安装。 */
+    private fun downloadAndInstall(url: String, tag: String) {
+        setBusy(true)
+        progressBar.visibility = View.VISIBLE
+        progressBar.isIndeterminate = false
+        progressBar.progress = 0
+        progressText.text = "正在下载 $tag …"
+        log("下载新版 $tag …")
+        executor.execute {
+            try {
+                if (android.os.Build.VERSION.SDK_INT < 29) {
+                    throw IllegalStateException("系统版本太旧，请去 GitHub 手动下载")
+                }
+                val fileName = "BoxAdbInstaller-$tag.apk"
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(
+                        MediaStore.Downloads.MIME_TYPE,
+                        "application/vnd.android.package-archive"
+                    )
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/BoxAdbInstaller")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                ) ?: throw IllegalStateException("下载目录不让写")
+                val conn = java.net.URL(url).openConnection()
+                    as java.net.HttpURLConnection
+                conn.connectTimeout = 10000
+                conn.readTimeout = 30000
+                conn.instanceFollowRedirects = true
+                val total = conn.contentLengthLong
+                var downloaded = 0L
+                conn.inputStream.use { input ->
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            downloaded += read
+                            if (total > 0) {
+                                val percent = (downloaded * 100 / total).toInt()
+                                mainHandler.post {
+                                    progressBar.progress = percent
+                                    progressText.text = "下载中 $percent%"
+                                }
+                            }
+                        }
+                    } ?: throw IllegalStateException("写不了下载文件")
+                }
+                val done = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, done, null, null)
+                log("下载完成，拉起安装器…")
+                mainHandler.post {
+                    progressText.text = ""
+                    setBusy(false)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
+            } catch (e: Throwable) {
+                mainHandler.post {
+                    progressText.text = ""
+                    setBusy(false)
+                }
+                toast("更新下载失败：${e.message}")
+                log("更新失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 其他

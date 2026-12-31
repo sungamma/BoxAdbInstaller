@@ -156,6 +156,66 @@ object AdbBox {
         }
     }
 
+    /** 比较版本号：a 比 b 新返回正数，相同 0，更旧负数。支持 v 前缀。 */
+    fun compareVersions(a: String, b: String): Int {
+        fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V")
+            .split(".").map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+        val pa = parts(a)
+        val pb = parts(b)
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val diff = (pa.getOrElse(i) { 0 }) - (pb.getOrElse(i) { 0 })
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
+    /** 是不是分包格式（.apks / .xapk，本质是装着多个 APK 的 zip）。 */
+    fun isSplitPackage(fileName: String): Boolean {
+        val lower = fileName.lowercase()
+        return lower.endsWith(".apks") || lower.endsWith(".xapk")
+    }
+
+    /**
+     * 安装分包：把 base + 各 split APK 推到盒子，用 pm install-multiple 一起装。
+     * @return 安装结果原始输出
+     */
+    fun installMultipleApks(
+        dadb: Dadb,
+        apks: List<File>,
+        replace: Boolean,
+        downgrade: Boolean,
+        onProgress: (sent: Long, total: Long) -> Unit
+    ): String {
+        val total = apks.sumOf { it.length() }
+        var sentBase = 0L
+        val remotePaths = mutableListOf<String>()
+        try {
+            apks.forEachIndexed { index, apk ->
+                val remote = "/data/local/tmp/boxadb-split-$index.apk"
+                val base = sentBase
+                val counting = CountingSource(apk.source(), apk.length()) { sent, _ ->
+                    onProgress(base + sent, total)
+                }
+                dadb.push(counting, remote, 420, apk.lastModified())
+                remotePaths.add(remote)
+                sentBase += apk.length()
+            }
+            val options = buildString {
+                if (replace) append(" -r")
+                if (downgrade) append(" -d")
+                append(" -g")
+            }
+            val resp = dadb.shell(
+                "pm install-multiple$options ${remotePaths.joinToString(" ")}"
+            )
+            return resp.allOutput.trim()
+        } finally {
+            remotePaths.forEach { remote ->
+                runCatching { dadb.shell("rm -f $remote") }
+            }
+        }
+    }
+
     /** 截取盒子当前画面到本地文件（PNG）。 */
     fun screenshot(dadb: Dadb, dest: File) {
         val remote = "/data/local/tmp/boxadb-shot.png"
