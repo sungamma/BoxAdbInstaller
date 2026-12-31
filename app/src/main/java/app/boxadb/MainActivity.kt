@@ -61,6 +61,9 @@ class MainActivity : Activity() {
     private lateinit var progressText: TextView
     private lateinit var commandInput: EditText
     private lateinit var historyContainer: LinearLayout
+    private lateinit var batchContainer: LinearLayout
+    private lateinit var transferContainer: LinearLayout
+    private var batchFiles: List<File> = emptyList()
     private lateinit var remoteTextInput: EditText
     private lateinit var packagesContainer: LinearLayout
     private val pages = mutableListOf<LinearLayout>()
@@ -269,12 +272,26 @@ class MainActivity : Activity() {
         // ---- 选择 APK ----
         val apkCard = card()
         apkCard.addView(sectionTitle(t("2 · 选择要装的应用", "2 · Pick an app to install")))
-        apkCard.addView(primaryButton(t("选择 APK 文件", "Choose APK file")) { pickApk() }.apply {
+        apkCard.addView(bodyText(t(
+            "支持普通 APK，也支持分包 .apks / .xapk（自动解包一起装，obb 数据包也会推过去）。",
+            "Supports APK and split packages (.apks / .xapk, obb included)."
+        )))
+        apkCard.addView(primaryButton(t("选择应用文件（APK / 分包）", "Choose APK / split package")) { pickApk() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { topMargin = dp(10) }
         })
+        apkCard.addView(secondaryButton(t("📦 批量安装：一次选多个 APK", "📦 Batch install: pick multiple APKs")) { pickBatch() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
+        batchContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        apkCard.addView(batchContainer)
         apkInfoText = bodyText(t("还没选文件。也可以在文件管理器里点 APK，选「盒子装机助手」打开。", "No file yet. You can also open an APK from your file manager with this app."))
             .apply { setPadding(0, dp(10), 0, 0) }
         apkCard.addView(apkInfoText)
@@ -364,15 +381,7 @@ class MainActivity : Activity() {
                 runCommand("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
             },
             t("盒子截图", "Screenshot") to { takeScreenshot() },
-            t("永久开启ADB", "Keep ADB on") to {
-                runCommand(
-                    "settings put global adb_enabled 1; " +
-                        "settings put global development_settings_enabled 1; " +
-                        "setprop persist.adb.tcp.port 5555; " +
-                        "setprop service.adb.tcp.port 5555; " +
-                        "echo done"
-                )
-            },
+            t("永久开启ADB", "Keep ADB on") to { keepAdbOnBox() },
             t("重启盒子", "Reboot box") to { runCommand("reboot") }
         )
         quickCommands.chunked(2).forEach { pair ->
@@ -471,9 +480,32 @@ class MainActivity : Activity() {
         }
         // KeyEvent 代码：19 上 20 下 21 左 22 右 23 确认 4 返回 3 主页 82 菜单
         // 24 音量+ 25 音量- 164 静音 26 电源 85 播放/暂停
-        remoteRow("↑" to 19)
-        remoteRow("←" to 21, t("确认", "OK") to 23, "→" to 22)
-        remoteRow("↓" to 20)
+        fun dpadButton(label: String, code: Int, primary: Boolean = false): Button {
+            val button = if (primary) {
+                primaryButton(label) { sendKey(code, label) }
+            } else {
+                secondaryButton(label) { sendKey(code, label) }
+            }
+            return button.apply {
+                textSize = if (primary) 17f else 22f
+                layoutParams = LinearLayout.LayoutParams(dp(84), dp(64)).apply {
+                    marginStart = dp(6)
+                    marginEnd = dp(6)
+                }
+            }
+        }
+        fun dpadRow(vararg buttons: Button) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, 0)
+            }
+            buttons.forEach { row.addView(it) }
+            remoteCard.addView(row)
+        }
+        dpadRow(dpadButton("↑", 19))
+        dpadRow(dpadButton("←", 21), dpadButton(t("确认", "OK"), 23, primary = true), dpadButton("→", 22))
+        dpadRow(dpadButton("↓", 20))
         remoteRow(t("返回", "Back") to 4, t("主页", "Home") to 3, t("菜单", "Menu") to 82)
         remoteRow(t("音量-", "Vol-") to 25, t("静音", "Mute") to 164, t("音量+", "Vol+") to 24)
         remoteRow(t("播放/暂停", "Play/Pause") to 85, t("电源", "Power") to 26)
@@ -521,6 +553,32 @@ class MainActivity : Activity() {
         logCard.addView(logButtons)
         pageCommand.addView(logCard)
 
+        // ---- 文件互传 ----
+        val transferCard = card()
+        transferCard.addView(sectionTitle(t("文件互传", "File transfer")))
+        transferCard.addView(bodyText(t(
+            "手机文件发到盒子的 Download 文件夹；也可以把盒子 Download 里的文件取回手机。",
+            "Send phone files to the box Download folder, or fetch files back."
+        )))
+        val transferButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        transferButtons.addView(
+            primaryButton(t("📤 发文件到盒子", "📤 Send to box")) { pickTransferFile() },
+            rowParams(1f, 10)
+        )
+        transferButtons.addView(
+            secondaryButton(t("📥 盒子文件列表", "📥 Box files")) { listBoxFiles() },
+            rowParams(1f)
+        )
+        transferCard.addView(transferButtons)
+        transferContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        transferCard.addView(transferContainer)
+        pageCommand.addView(transferCard)
+
         // ---- 说明 ----
         val helpCard = card()
         helpCard.addView(sectionTitle("盒子上要先打开 ADB 调试（只做一次）"))
@@ -557,7 +615,7 @@ class MainActivity : Activity() {
         pageInstall.addView(helpCard)
 
         pageInstall.addView(TextView(this).apply {
-            text = t("盒子装机助手 v0.2.0 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.2.0 · Native Kotlin · Direct ADB, no servers")
+            text = t("盒子装机助手 v0.2.1 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.2.1 · Native Kotlin · Direct ADB, no servers")
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -979,12 +1037,53 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pickBatch() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/vnd.android.package-archive", "application/octet-stream")
+            )
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_PICK_BATCH)
+        } catch (e: Throwable) {
+            toast("打不开文件选择器：${e.message}")
+        }
+    }
+
+    private fun pickTransferFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_PICK_TRANSFER)
+        } catch (e: Throwable) {
+            toast("打不开文件选择器：${e.message}")
+        }
+    }
+
     @Deprecated("原生 Activity 的文件选择回调")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_PICK_APK && resultCode == RESULT_OK) {
-            data?.data?.let { importApk(it) }
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQUEST_PICK_APK -> data?.data?.let { importApk(it) }
+            REQUEST_PICK_BATCH -> {
+                val uris = mutableListOf<Uri>()
+                data?.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+                }
+                if (uris.isEmpty()) data?.data?.let { uris.add(it) }
+                if (uris.isNotEmpty()) importBatch(uris)
+            }
+            REQUEST_PICK_TRANSFER -> data?.data?.let { sendFileToBox(it) }
         }
     }
 
@@ -1682,6 +1781,352 @@ class MainActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ 批量安装 / 文件互传
+
+    /** 把 Uri 文件复制到目标文件，返回显示名。 */
+    private fun copyUriToFile(uri: Uri, dest: File): String {
+        var displayName = dest.name
+        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) cursor.getString(nameIdx)?.let { displayName = it }
+            }
+        }
+        val input = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("读不到这个文件")
+        input.use { ins -> dest.outputStream().use { out -> ins.copyTo(out) } }
+        return displayName
+    }
+
+    private fun importBatch(uris: List<Uri>) {
+        setBusy(true)
+        setStatus(t("正在读取 ${uris.size} 个文件…", "Reading ${uris.size} files…"))
+        executor.execute {
+            try {
+                val dir = File(cacheDir, "batch").apply { deleteRecursively(); mkdirs() }
+                val files = uris.mapIndexed { index, uri ->
+                    val tmp = File(dir, "batch-$index.tmp")
+                    val name = copyUriToFile(uri, tmp)
+                    val dest = File(dir, name.replace("/", "_"))
+                    if (dest.exists()) dest.delete()
+                    tmp.renameTo(dest)
+                    dest
+                }.filter { it.length() > 0 }
+                batchFiles = files
+                mainHandler.post {
+                    batchContainer.removeAllViews()
+                    batchContainer.addView(
+                        bodyText(
+                            t(
+                                "已选 ${files.size} 个，点下面批量安装到盒子：",
+                                "${files.size} selected. Tap below to batch install:"
+                            ), 13.5f
+                        ).apply { setPadding(0, dp(10), 0, 0) }
+                    )
+                    files.forEach { file ->
+                        batchContainer.addView(
+                            bodyText(
+                                "• ${file.name}（%.1f MB）".format(file.length() / 1024.0 / 1024.0),
+                                13f
+                            )
+                        )
+                    }
+                    batchContainer.addView(
+                        primaryButton(
+                            t("批量安装 ${files.size} 个到盒子", "Batch install ${files.size} apps")
+                        ) { batchInstall() }.apply {
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(10) }
+                        }
+                    )
+                    setStatus(t("已选 ${files.size} 个应用", "${files.size} apps selected"))
+                    toast(t("已选 ${files.size} 个应用", "${files.size} apps selected"))
+                }
+            } catch (e: Throwable) {
+                setStatus("❌ " + t("读取文件失败", "Failed to read files") + "：${e.message}")
+                log("批量读取失败：${e.message}")
+            } finally {
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    private fun batchInstall() {
+        val (ip, port) = readTarget() ?: return
+        val files = batchFiles
+        if (files.isEmpty()) {
+            toast(t("先选要批量安装的 APK", "Pick APKs first"))
+            return
+        }
+        val replace = replaceCheck.isChecked
+        val downgrade = downgradeCheck.isChecked
+        setBusy(true)
+        cancelled = false
+        progressBar.visibility = View.VISIBLE
+        progressBar.isIndeterminate = false
+        executor.execute {
+            var success = 0
+            val failures = mutableListOf<String>()
+            try {
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000).use { dadb ->
+                    currentDadb = dadb
+                    setStatus("✅ 已连上：" + AdbBox.deviceInfo(dadb))
+                }
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 0).use { dadb ->
+                    currentDadb = dadb
+                    files.forEachIndexed { index, file ->
+                        if (cancelled) throw InterruptedException("cancelled")
+                        setStatus(
+                            t(
+                                "批量安装 ${index + 1}/${files.size}：${file.name}",
+                                "Batch ${index + 1}/${files.size}: ${file.name}"
+                            )
+                        )
+                        log("批量安装 ${index + 1}/${files.size}：${file.name}")
+                        mainHandler.post {
+                            progressBar.progress = index * 100 / files.size
+                            progressText.text = "正在装 ${index + 1}/${files.size}：${file.name}"
+                        }
+                        val output = runCatching {
+                            if (AdbBox.isSplitPackage(file.name)) {
+                                val splitDir = File(cacheDir, "batch-splits").apply {
+                                    deleteRecursively(); mkdirs()
+                                }
+                                java.util.zip.ZipInputStream(
+                                    file.inputStream().buffered()
+                                ).use { zip ->
+                                    var entry = zip.nextEntry
+                                    while (entry != null) {
+                                        val entryName = entry.name.substringAfterLast("/")
+                                        if (entryName.endsWith(".apk", true)) {
+                                            File(splitDir, entryName).outputStream()
+                                                .use { out -> zip.copyTo(out) }
+                                        }
+                                        entry = zip.nextEntry
+                                    }
+                                }
+                                val splits = splitDir.listFiles()?.toList().orEmpty()
+                                AdbBox.installMultipleApks(
+                                    dadb, splits, replace, downgrade
+                                ) { _, _ -> }
+                            } else {
+                                AdbBox.installApk(dadb, file, replace, downgrade) { _, _ -> }
+                            }
+                        }.getOrElse { "Error: ${it.message}" }
+                        if (output.contains("Success")) {
+                            success++
+                            log("✅ ${file.name} 安装成功")
+                        } else {
+                            failures.add(file.name)
+                            log("❌ ${file.name} 失败：${AdbBox.explainFailure(output)}")
+                        }
+                    }
+                }
+                mainHandler.post { progressBar.progress = 100 }
+                val summary = t(
+                    "批量安装完成：成功 $success/${files.size}" +
+                        if (failures.isEmpty()) " 🎉" else "，失败 ${failures.size} 个（看日志）",
+                    "Batch done: $success/${files.size} succeeded"
+                )
+                setStatus(summary)
+                log(summary)
+                toast(summary)
+            } catch (e: Throwable) {
+                if (cancelled || e is InterruptedException) {
+                    setStatus(t("已取消。", "Cancelled."))
+                } else {
+                    setStatus("❌ " + t("批量安装出错", "Batch install error") + "：${e.message}")
+                    log("批量安装出错：${e.message}")
+                    toast("❌ " + t("批量安装出错", "Batch install error"))
+                }
+            } finally {
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    private fun sendFileToBox(uri: Uri) {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        executor.execute {
+            try {
+                val tmp = File(cacheDir, "transfer-send.tmp")
+                val name = copyUriToFile(uri, tmp)
+                val safeName = name.replace("/", "_").replace("'", "")
+                setStatus(t("正在发送 $safeName 到盒子…", "Sending $safeName to box…"))
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 0).use { dadb ->
+                    currentDadb = dadb
+                    dadb.shell("mkdir -p /sdcard/Download")
+                    dadb.push(tmp, "/sdcard/Download/$safeName", 420, tmp.lastModified())
+                }
+                setStatus("✅ " + t("已发送到盒子 Download/$safeName", "Sent to box Download/$safeName"))
+                log("文件已发送：/sdcard/Download/$safeName")
+                toast("✅ " + t("文件已发到盒子", "File sent to box"))
+            } catch (e: Throwable) {
+                setStatus("❌ " + t("发送失败", "Send failed") + "：${e.message}")
+                log("发送文件失败：${e.message}")
+                toast("❌ " + t("发送失败", "Send failed"))
+            } finally {
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    private fun listBoxFiles() {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus(t("正在读取盒子 Download 文件列表…", "Loading box Download files…"))
+        executor.execute {
+            try {
+                val names = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000).use { dadb ->
+                    currentDadb = dadb
+                    AdbBox.runCommand(dadb, "ls -1 /sdcard/Download")
+                        .lines().map { it.trim() }.filter { it.isNotEmpty() }
+                }
+                mainHandler.post {
+                    transferContainer.removeAllViews()
+                    if (names.isEmpty()) {
+                        transferContainer.addView(
+                            bodyText(t("盒子 Download 是空的。", "Box Download is empty."))
+                                .apply { setPadding(0, dp(10), 0, 0) }
+                        )
+                        toast(t("盒子 Download 是空的", "Box Download is empty"))
+                    } else {
+                        transferContainer.addView(
+                            bodyText(
+                                t("点文件名取回手机（存到 Download/BoxAdbInstaller）：", "Tap a file to fetch it:"),
+                                13f
+                            ).apply { setPadding(0, dp(10), 0, 0) }
+                        )
+                        names.forEach { name ->
+                            transferContainer.addView(
+                                secondaryButton("📄 $name") { downloadBoxFile(name) }.apply {
+                                    textSize = 13.5f
+                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                    layoutParams = LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT
+                                    ).apply { topMargin = dp(6) }
+                                }
+                            )
+                        }
+                        toast(t("✅ 盒子上有 ${names.size} 个文件", "✅ ${names.size} files on box"))
+                    }
+                    setStatus(t("盒子 Download 共 ${names.size} 个文件", "${names.size} files in box Download"))
+                }
+            } catch (e: Throwable) {
+                setStatus("❌ " + t("读取失败", "Failed") + "：${e.message}")
+                log("读取盒子文件失败：${e.message}")
+                toast("❌ " + t("读取失败", "Failed"))
+            } finally {
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    private fun downloadBoxFile(name: String) {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus(t("正在取回 $name…", "Fetching $name…"))
+        executor.execute {
+            try {
+                val tmp = File(cacheDir, "transfer-recv.tmp")
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 0).use { dadb ->
+                    currentDadb = dadb
+                    dadb.pull(tmp, "/sdcard/Download/$name")
+                }
+                // 存到手机 Download/BoxAdbInstaller
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(
+                        android.provider.MediaStore.Downloads.RELATIVE_PATH,
+                        "Download/BoxAdbInstaller"
+                    )
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+                ) ?: throw IllegalStateException("存不到手机 Download")
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    tmp.inputStream().use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+                setStatus("✅ " + t("已取回手机 Download/BoxAdbInstaller/$name", "Saved to phone Download/BoxAdbInstaller/$name"))
+                log("文件已取回：$name")
+                toast("✅ " + t("已取回手机", "Saved to phone"))
+            } catch (e: Throwable) {
+                setStatus("❌ " + t("取回失败", "Fetch failed") + "：${e.message}")
+                log("取回文件失败：${e.message}")
+                toast("❌ " + t("取回失败", "Fetch failed"))
+            } finally {
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    /**
+     * 永久开启 ADB：小米固件重启/待机会清掉 ADB 开关，命令写设置保不住。
+     * 把本 App 自己装到盒子上并授予 WRITE_SECURE_SETTINGS，
+     * 盒子端开机后自动把 ADB 开关写回去（AdbKeepReceiver）。
+     */
+    private fun keepAdbOnBox() {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus(t("正在把 ADB 保活装到盒子上…", "Installing ADB keep-alive on box…"))
+        executor.execute {
+            try {
+                val ownApk = File(applicationInfo.sourceDir)
+                AdbBox.connect(this, ip, port, socketTimeoutMs = 0).use { dadb ->
+                    currentDadb = dadb
+                    val output = AdbBox.installApk(dadb, ownApk, true, false) { _, _ -> }
+                    log("保活助手安装输出：$output")
+                    if (!output.contains("Success")) {
+                        throw IllegalStateException(AdbBox.explainFailure(output))
+                    }
+                    val grant = AdbBox.runCommand(
+                        dadb,
+                        "pm grant app.boxadb android.permission.WRITE_SECURE_SETTINGS"
+                    )
+                    log("授权输出：$grant")
+                    AdbBox.runCommand(
+                        dadb,
+                        "am broadcast -a app.boxadb.KEEP_ADB_ON -n app.boxadb/.AdbKeepReceiver"
+                    )
+                    val verify = AdbBox.runCommand(
+                        dadb, "settings get global adb_enabled"
+                    ).trim()
+                    log("adb_enabled = $verify")
+                }
+                setStatus(
+                    "✅ " + t(
+                        "ADB 保活已装到盒子，重启后会自动恢复 ADB（开机后等十几秒再连）",
+                        "ADB keep-alive installed; ADB restores after reboot"
+                    )
+                )
+                toast("✅ " + t("ADB 保活已开启", "ADB keep-alive on"))
+            } catch (e: Throwable) {
+                setStatus("❌ " + t("保活部署失败", "Keep-alive setup failed") + "：${e.message}")
+                log("保活部署失败：${e.message}")
+                toast("❌ " + t("保活部署失败，看日志", "Keep-alive failed"))
+            } finally {
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ 其他
 
     /** 上次如果崩溃过，把崩溃记录显示到日志区，方便复制发出来排查。 */
@@ -1710,5 +2155,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_PICK_APK = 1001
+        private const val REQUEST_PICK_BATCH = 1002
+        private const val REQUEST_PICK_TRANSFER = 1003
     }
 }

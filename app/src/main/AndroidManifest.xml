@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 自动更新：下载新版 APK 后在本机安装 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- ADB 保活（装在盒子上时）：开机后把 ADB 开关写回去，权限由 ADB 一次性授予 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <!-- 手机和平板能装；装到电视盒子上也能打开（连自己 127.0.0.1 亦可） -->
     <uses-feature
@@ -52,5 +55,16 @@
                 <data android:mimeType="application/vnd.android.package-archive" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".AdbKeepReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="app.boxadb.KEEP_ADB_ON" />
+                <action android:name="app.boxadb.KEEP_ADB_OFF" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
