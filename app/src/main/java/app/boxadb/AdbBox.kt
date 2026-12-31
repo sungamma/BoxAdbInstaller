@@ -156,6 +156,95 @@ object AdbBox {
         }
     }
 
+    data class InstalledApp(
+        val packageName: String,
+        val apkPath: String,
+        val versionCode: Long
+    )
+
+    /**
+     * 解析 `pm list packages -3 -f --show-versioncode` 输出：
+     * package:/data/app/.../base.apk=com.example.app versionCode:123
+     */
+    fun parseInstalledApps(output: String): List<InstalledApp> =
+        output.lines().mapNotNull { line ->
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("package:")) return@mapNotNull null
+            val rest = trimmed.removePrefix("package:")
+            val versionMarker = " versionCode:"
+            val versionIdx = rest.lastIndexOf(versionMarker)
+            val versionCode = if (versionIdx >= 0) {
+                rest.substring(versionIdx + versionMarker.length).trim().toLongOrNull() ?: 0L
+            } else 0L
+            val pathAndPkg = if (versionIdx >= 0) rest.substring(0, versionIdx) else rest
+            val eqIdx = pathAndPkg.lastIndexOf('=')
+            if (eqIdx <= 0) return@mapNotNull null
+            val path = pathAndPkg.substring(0, eqIdx).trim()
+            val pkg = pathAndPkg.substring(eqIdx + 1).trim()
+            if (pkg.isEmpty() || path.isEmpty()) null
+            else InstalledApp(pkg, path, versionCode)
+        }.sortedBy { it.packageName }
+
+    /**
+     * 把文字转成模拟物理键盘的按键命令序列。
+     * adb input text 在电视搜索框等界面经常没效果，逐字 keyevent 更可靠，
+     * Compose/原生输入框都能收到。支持英文、数字、常用符号和空格。
+     */
+    fun textToKeyCommands(text: String): List<String> {
+        val commands = mutableListOf<String>()
+        for (ch in text) {
+            val (code, shift) = charToKeyCode(ch) ?: continue
+            commands.add(
+                if (shift) "input keycombination 59 $code"
+                else "input keyevent $code"
+            )
+        }
+        return commands
+    }
+
+    /** 字符 -> (KeyEvent 代码, 是否需要 Shift)。不支持的字符返回 null。 */
+    fun charToKeyCode(ch: Char): Pair<Int, Boolean>? = when (ch) {
+        in 'a'..'z' -> (29 + (ch - 'a')) to false
+        in 'A'..'Z' -> (29 + (ch - 'A')) to true
+        in '1'..'9' -> (8 + (ch - '1')) to false
+        '0' -> 7 to false
+        ' ' -> 62 to false
+        '\n' -> 66 to false
+        '-' -> 69 to false
+        '_' -> 69 to true
+        '=' -> 70 to false
+        '+' -> 70 to true
+        '[' -> 71 to false
+        '{' -> 71 to true
+        ']' -> 72 to false
+        '}' -> 72 to true
+        '\\' -> 73 to false
+        '|' -> 73 to true
+        ';' -> 74 to false
+        ':' -> 74 to true
+        '\'' -> 75 to false
+        '"' -> 75 to true
+        '/' -> 76 to false
+        '?' -> 76 to true
+        '@' -> 77 to false
+        '#' -> 18 to true
+        '$' -> 11 to true
+        '%' -> 12 to true
+        '^' -> 13 to true
+        '&' -> 14 to true
+        '*' -> 17 to true
+        '(' -> 16 to true
+        ')' -> 7 to true
+        '!' -> 8 to true
+        ',' -> 55 to false
+        '<' -> 55 to true
+        '.' -> 56 to false
+        '>' -> 56 to true
+        '`' -> 68 to false
+        '~' -> 68 to true
+        else -> null
+    }
+
     /** 命令历史：新命令放最前，去重，最多保留 max 条。 */
     fun addToHistory(history: List<String>, command: String, max: Int = 20): List<String> {
         val cmd = command.trim()

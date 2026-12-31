@@ -364,6 +364,15 @@ class MainActivity : Activity() {
                 runCommand("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
             },
             t("盒子截图", "Screenshot") to { takeScreenshot() },
+            t("永久开启ADB", "Keep ADB on") to {
+                runCommand(
+                    "settings put global adb_enabled 1; " +
+                        "settings put global development_settings_enabled 1; " +
+                        "setprop persist.adb.tcp.port 5555; " +
+                        "setprop service.adb.tcp.port 5555; " +
+                        "echo done"
+                )
+            },
             t("重启盒子", "Reboot box") to { runCommand("reboot") }
         )
         quickCommands.chunked(2).forEach { pair ->
@@ -548,7 +557,7 @@ class MainActivity : Activity() {
         pageInstall.addView(helpCard)
 
         pageInstall.addView(TextView(this).apply {
-            text = t("盒子装机助手 v0.1.9 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.1.9 · Native Kotlin · Direct ADB, no servers")
+            text = t("盒子装机助手 v0.2.0 · 原生 Kotlin · ADB 协议直连，不经过任何服务器", "BoxAdbInstaller v0.2.0 · Native Kotlin · Direct ADB, no servers")
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -773,7 +782,8 @@ class MainActivity : Activity() {
                     screenshotView.setImageBitmap(bitmap)
                     screenshotView.visibility = View.VISIBLE
                 }
-                setStatus("✅ 截图好了，在下面。点图片保存到相册。")
+                setStatus("✅ 截图好了，在命令页。点图片保存到相册。")
+                toast("✅ 截图好了，在命令页")
                 log("截图完成（${dest.length() / 1024} KB），点图片保存到相册。")
             } catch (e: Throwable) {
                 setStatus("❌ 截图失败：${e.message}")
@@ -932,6 +942,7 @@ class MainActivity : Activity() {
                 val info = AdbBox.deviceInfo(dadb)
                 setStatus("✅ 已连上：$info（$ip:$port）")
                 log("连接成功：$info")
+                toast("✅ 已连上 $info")
             } catch (e: Throwable) {
                 if (cancelled) {
                     setStatus("已取消。")
@@ -939,6 +950,7 @@ class MainActivity : Activity() {
                 } else {
                     setStatus("❌ 连接失败：${e.message}")
                     log("连接失败：${e.javaClass.simpleName}: ${e.message}")
+                    toast("❌ 连接失败，看顶部状态")
                 }
             } finally {
                 runCatching { dadb?.close() }
@@ -1289,13 +1301,18 @@ class MainActivity : Activity() {
                     log(output.take(8000))
                     if (output.length > 8000) log("（输出太长，只显示前 8000 字）")
                 }
-                setStatus("✅ 命令执行完了，结果在日志里。")
+                setStatus("✅ 命令执行完了，结果在命令页日志里。")
+                toast(
+                    if (output.isEmpty()) "✅ 命令执行完了"
+                    else "✅ " + output.lines().first().take(60)
+                )
             } catch (e: Throwable) {
                 if (cancelled) {
                     setStatus("已取消。")
                     log("命令已取消。")
                 } else {
                     setStatus("❌ 命令执行失败：${e.message}")
+                    toast("❌ 命令执行失败")
                     log("命令失败：${e.javaClass.simpleName}: ${e.message}")
                 }
             } finally {
@@ -1311,33 +1328,81 @@ class MainActivity : Activity() {
         val (ip, port) = readTarget() ?: return
         setBusy(true)
         cancelled = false
-        setStatus("正在读取盒子上的应用列表…")
-        log("$ pm list packages -3")
+        setStatus(t("正在读取盒子上的应用列表…", "Loading apps from box…"))
+        log("$ pm list packages -3 -f --show-versioncode")
         executor.execute {
             var dadb: Dadb? = null
             try {
                 dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
                 currentDadb = dadb
-                val packages = AdbBox.parsePackageList(
-                    AdbBox.runCommand(dadb, "pm list packages -3")
+                val apps = AdbBox.parseInstalledApps(
+                    AdbBox.runCommand(dadb, "pm list packages -3 -f --show-versioncode")
                 )
+                // 解析应用名：先查缓存，没有的把 APK 拉回来解析（只拉一次，之后走缓存）
+                val labels = mutableMapOf<String, String>()
+                apps.forEachIndexed { index, app ->
+                    if (cancelled) throw InterruptedException("cancelled")
+                    val cacheKey = "label:${app.packageName}:${app.versionCode}"
+                    val cached = prefs.getString(cacheKey, null)
+                    if (cached != null) {
+                        labels[app.packageName] = cached
+                    } else {
+                        setStatus(
+                            t(
+                                "正在读取应用名 ${index + 1}/${apps.size}：${app.packageName}",
+                                "Reading app names ${index + 1}/${apps.size}…"
+                            )
+                        )
+                        val label = runCatching {
+                            val tmp = File(cacheDir, "label-parse.apk")
+                            dadb.pull(tmp, app.apkPath)
+                            val info = packageManager.getPackageArchiveInfo(tmp.absolutePath, 0)
+                            info?.applicationInfo?.let { appInfo ->
+                                appInfo.sourceDir = tmp.absolutePath
+                                appInfo.publicSourceDir = tmp.absolutePath
+                            }
+                            val name = info?.applicationInfo
+                                ?.loadLabel(packageManager)?.toString()
+                            tmp.delete()
+                            name
+                        }.getOrNull()
+                        if (!label.isNullOrBlank() && label != app.packageName) {
+                            labels[app.packageName] = label
+                            prefs.edit().putString(cacheKey, label).apply()
+                        }
+                    }
+                }
                 mainHandler.post {
                     packagesContainer.removeAllViews()
-                    if (packages.isEmpty()) {
-                        setStatus("盒子上没找到自己安装的应用。")
+                    if (apps.isEmpty()) {
+                        setStatus(t("盒子上没找到自己安装的应用。", "No sideloaded apps found."))
                         log("应用列表为空。")
+                        toast(t("盒子上没有自己装的应用", "No sideloaded apps"))
                     } else {
-                        setStatus("盒子上有 ${packages.size} 个自己装的应用，点包名管理它：")
-                        log("共 ${packages.size} 个应用，点下面的包名打开管理菜单。")
-                        packagesContainer.addView(
-                            bodyText("点包名管理（打开/强停/清数据/卸载/禁用）：", 13f)
-                                .apply { setPadding(0, dp(10), 0, 0) }
+                        setStatus(
+                            t(
+                                "盒子上有 ${apps.size} 个自己装的应用，点应用管理它：",
+                                "${apps.size} sideloaded apps. Tap one to manage."
+                            )
                         )
-                        packages.forEach { pkg ->
+                        log("共 ${apps.size} 个应用，点下面的应用打开管理菜单。")
+                        toast(t("✅ 共 ${apps.size} 个应用", "✅ ${apps.size} apps"))
+                        packagesContainer.addView(
+                            bodyText(
+                                t(
+                                    "点应用管理（打开/强停/清数据/卸载/禁用）：",
+                                    "Tap an app to manage:"
+                                ), 13f
+                            ).apply { setPadding(0, dp(10), 0, 0) }
+                        )
+                        apps.forEach { app ->
+                            val label = labels[app.packageName]
+                            val buttonText = if (label != null) {
+                                "$label\n${app.packageName}"
+                            } else app.packageName
                             packagesContainer.addView(
-                                secondaryButton(pkg) { showAppMenu(pkg) }.apply {
-                                    textSize = 13f
-                                    typeface = Typeface.MONOSPACE
+                                secondaryButton(buttonText) { showAppMenu(app.packageName) }.apply {
+                                    textSize = 14f
                                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                                     layoutParams = LinearLayout.LayoutParams(
                                         LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1349,12 +1414,13 @@ class MainActivity : Activity() {
                     }
                 }
             } catch (e: Throwable) {
-                if (cancelled) {
-                    setStatus("已取消。")
+                if (cancelled || e is InterruptedException) {
+                    setStatus(t("已取消。", "Cancelled."))
                     log("读取应用列表已取消。")
                 } else {
-                    setStatus("❌ 读取应用列表失败：${e.message}")
+                    setStatus("❌ " + t("读取应用列表失败", "Failed to load apps") + "：${e.message}")
                     log("读取失败：${e.javaClass.simpleName}: ${e.message}")
+                    toast("❌ " + t("读取应用列表失败", "Failed to load apps"))
                 }
             } finally {
                 runCatching { dadb?.close() }
@@ -1447,8 +1513,17 @@ class MainActivity : Activity() {
         executor.execute {
             try {
                 val dadb = remoteConnection(ip, port)
-                AdbBox.runCommand(dadb, AdbBox.inputTextCommand(text))
-                setStatus("✅ 文字已发送到盒子。")
+                val keyCommands = AdbBox.textToKeyCommands(text)
+                if (keyCommands.isEmpty()) {
+                    // 中文等字符没法模拟键盘，退回 input text 试一次
+                    AdbBox.runCommand(dadb, AdbBox.inputTextCommand(text))
+                    setStatus("⚠️ 中文可能发不过去，盒子搜索建议用拼音/英文。")
+                    toast("⚠️ 中文可能没发过去，建议用拼音")
+                } else {
+                    keyCommands.forEach { AdbBox.runCommand(dadb, it) }
+                    setStatus("✅ 文字已发送到盒子。")
+                    toast("✅ 文字已发送")
+                }
                 log("已发送文字：$text")
                 mainHandler.post { remoteTextInput.setText("") }
             } catch (e: Throwable) {

@@ -133,4 +133,31 @@ class AdbBoxTest {
         assertEquals(20, capped.size)
         assertEquals("new", capped.first())
     }
+
+    @Test
+    fun parseInstalledAppsWithPathsAndVersions() {
+        val output = """
+            package:/data/app/~~abc/com.example.app-xyz/base.apk=com.example.app versionCode:42
+            package:/data/app/com.other/base.apk=com.other versionCode:7
+            garbage
+        """.trimIndent()
+        val apps = AdbBox.parseInstalledApps(output)
+        assertEquals(2, apps.size)
+        assertEquals("com.example.app", apps[0].packageName)
+        assertEquals("/data/app/~~abc/com.example.app-xyz/base.apk", apps[0].apkPath)
+        assertEquals(42L, apps[0].versionCode)
+    }
+
+    @Test
+    fun textToKeyCommandsSimulatesKeyboard() {
+        assertEquals(
+            listOf("input keyevent 36", "input keyevent 37"),
+            AdbBox.textToKeyCommands("hi")
+        )
+        assertEquals(
+            listOf("input keycombination 59 36", "input keyevent 62", "input keyevent 16"),
+            AdbBox.textToKeyCommands("H 9")
+        )
+        assertEquals(emptyList<String>(), AdbBox.textToKeyCommands("中文"))
+    }
 }
