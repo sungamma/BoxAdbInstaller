@@ -1,6 +1,7 @@
 package app.boxadb
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -51,6 +52,8 @@ class MainActivity : Activity() {
     private lateinit var launchCheck: CheckBox
     private lateinit var progressBar: ProgressBar
     private lateinit var progressText: TextView
+    private lateinit var commandInput: EditText
+    private lateinit var packagesContainer: LinearLayout
     private lateinit var logText: TextView
     private lateinit var logScroll: ScrollView
     private val actionButtons = mutableListOf<Button>()
@@ -277,6 +280,76 @@ class MainActivity : Activity() {
         installCard.addView(progressText)
         root.addView(installCard)
 
+        // ---- ADB 命令 ----
+        val commandCard = card()
+        commandCard.addView(sectionTitle("4 · ADB 命令"))
+        commandCard.addView(bodyText("常用操作点按钮就行；也可以自己输入命令执行，结果显示在下面日志里。卸载、清数据、重启这类会先弹窗确认。"))
+
+        // 常用命令按钮（两列）
+        val quickCommands = listOf(
+            "已安装应用" to { listPackages() },
+            "盒子信息" to {
+                runCommand(
+                    "getprop ro.product.model; getprop ro.build.version.release; " +
+                        "getprop ro.product.cpu.abi; getprop ro.build.display.id"
+                )
+            },
+            "存储空间" to { runCommand("df -h /data") },
+            "清理缓存" to { runCommand("pm trim-caches 999999999999") },
+            "当前应用" to {
+                runCommand("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
+            },
+            "重启盒子" to { runCommand("reboot") }
+        )
+        quickCommands.chunked(2).forEach { pair ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8), 0, 0)
+            }
+            pair.forEachIndexed { index, (label, action) ->
+                row.addView(
+                    secondaryButton(label) { action() },
+                    rowParams(1f, if (index == 0 && pair.size == 2) 10 else 0)
+                )
+            }
+            if (pair.size == 1) {
+                row.addView(View(this), rowParams(1f))
+            }
+            commandCard.addView(row)
+        }
+
+        packagesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        commandCard.addView(packagesContainer)
+
+        commandInput = EditText(this).apply {
+            hint = "输入命令，如 pm list packages -3"
+            typeface = Typeface.MONOSPACE
+            textSize = 14f
+            setSingleLine()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        commandCard.addView(commandInput)
+        commandCard.addView(primaryButton("执行命令") {
+            val command = commandInput.text.toString().trim()
+            if (command.isEmpty()) {
+                toast("先输入一条命令")
+            } else {
+                prefs.edit().putString("lastCommand", command).apply()
+                runCommand(command)
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
+        root.addView(commandCard)
+
         // ---- 日志 ----
         val logCard = card()
         logCard.addView(sectionTitle("日志"))
@@ -325,7 +398,7 @@ class MainActivity : Activity() {
         root.addView(helpCard)
 
         root.addView(TextView(this).apply {
-            text = "盒子装机助手 v0.1.2 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+            text = "盒子装机助手 v0.1.3 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -342,6 +415,7 @@ class MainActivity : Activity() {
         replaceCheck.isChecked = prefs.getBoolean("replace", true)
         downgradeCheck.isChecked = prefs.getBoolean("downgrade", false)
         launchCheck.isChecked = prefs.getBoolean("launch", false)
+        prefs.getString("lastCommand", null)?.let { commandInput.setText(it) }
     }
 
     private fun saveInputs() {
@@ -713,6 +787,119 @@ class MainActivity : Activity() {
                     progressText.text = ""
                     setBusy(false)
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ ADB 命令
+
+    /** 执行一条命令：危险命令先弹窗确认，结果写进日志。 */
+    private fun runCommand(command: String) {
+        val reason = AdbBox.dangerousCommandReason(command)
+        if (reason != null) {
+            AlertDialog.Builder(this)
+                .setTitle("确认执行？")
+                .setMessage("$command\n\n$reason")
+                .setPositiveButton("执行") { _, _ -> executeCommand(command) }
+                .setNegativeButton("取消", null)
+                .show()
+        } else {
+            executeCommand(command)
+        }
+    }
+
+    private fun executeCommand(command: String) {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus("在盒子上执行命令中…")
+        log("$ $command")
+        executor.execute {
+            var dadb: Dadb? = null
+            try {
+                dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
+                currentDadb = dadb
+                val output = AdbBox.runCommand(dadb, command)
+                if (output.isEmpty()) {
+                    log("（没有输出，命令已执行）")
+                } else {
+                    log(output.take(8000))
+                    if (output.length > 8000) log("（输出太长，只显示前 8000 字）")
+                }
+                setStatus("✅ 命令执行完了，结果在日志里。")
+            } catch (e: Throwable) {
+                if (cancelled) {
+                    setStatus("已取消。")
+                    log("命令已取消。")
+                } else {
+                    setStatus("❌ 命令执行失败：${e.message}")
+                    log("命令失败：${e.javaClass.simpleName}: ${e.message}")
+                }
+            } finally {
+                runCatching { dadb?.close() }
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    /** 列出盒子上自己装的应用，点一个就卸载它（先确认）。 */
+    private fun listPackages() {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus("正在读取盒子上的应用列表…")
+        log("$ pm list packages -3")
+        executor.execute {
+            var dadb: Dadb? = null
+            try {
+                dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
+                currentDadb = dadb
+                val packages = AdbBox.parsePackageList(
+                    AdbBox.runCommand(dadb, "pm list packages -3")
+                )
+                mainHandler.post {
+                    packagesContainer.removeAllViews()
+                    if (packages.isEmpty()) {
+                        setStatus("盒子上没找到自己安装的应用。")
+                        log("应用列表为空。")
+                    } else {
+                        setStatus("盒子上有 ${packages.size} 个自己装的应用，点包名可以卸载：")
+                        log("共 ${packages.size} 个应用，点下面的包名卸载。")
+                        packagesContainer.addView(
+                            bodyText("点包名卸载（会先确认）：", 13f)
+                                .apply { setPadding(0, dp(10), 0, 0) }
+                        )
+                        packages.forEach { pkg ->
+                            packagesContainer.addView(
+                                secondaryButton(pkg) {
+                                    commandInput.setText("pm uninstall $pkg")
+                                    runCommand("pm uninstall $pkg")
+                                }.apply {
+                                    textSize = 13f
+                                    typeface = Typeface.MONOSPACE
+                                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                                    layoutParams = LinearLayout.LayoutParams(
+                                        LinearLayout.LayoutParams.MATCH_PARENT,
+                                        LinearLayout.LayoutParams.WRAP_CONTENT
+                                    ).apply { topMargin = dp(6) }
+                                }
+                            )
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                if (cancelled) {
+                    setStatus("已取消。")
+                    log("读取应用列表已取消。")
+                } else {
+                    setStatus("❌ 读取应用列表失败：${e.message}")
+                    log("读取失败：${e.javaClass.simpleName}: ${e.message}")
+                }
+            } finally {
+                runCatching { dadb?.close() }
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
             }
         }
     }

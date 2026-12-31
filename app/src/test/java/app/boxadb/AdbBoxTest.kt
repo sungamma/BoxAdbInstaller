@@ -1,6 +1,9 @@
 package app.boxadb
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,5 +50,33 @@ class AdbBoxTest {
                 "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]"
             ).contains("签名")
         )
+    }
+
+    @Test
+    fun dangerousCommandsNeedConfirmation() {
+        assertNotNull(AdbBox.dangerousCommandReason("pm uninstall com.example.app"))
+        assertNotNull(AdbBox.dangerousCommandReason("pm clear com.example.app"))
+        assertNotNull(AdbBox.dangerousCommandReason("reboot"))
+        assertNotNull(AdbBox.dangerousCommandReason("pm disable com.example.app"))
+        assertNotNull(AdbBox.dangerousCommandReason("rm -rf /sdcard/foo"))
+        assertNull(AdbBox.dangerousCommandReason("pm list packages -3"))
+        assertNull(AdbBox.dangerousCommandReason("getprop ro.product.model"))
+        assertNull(AdbBox.dangerousCommandReason("df -h /data"))
+        assertNull(AdbBox.dangerousCommandReason("pm trim-caches 999999999999"))
+    }
+
+    @Test
+    fun parsePackageListExtractsAndSorts() {
+        val output = """
+            package:com.zeta.app
+            package:com.alpha.app
+            garbage line
+            package:
+        """.trimIndent()
+        assertEquals(
+            listOf("com.alpha.app", "com.zeta.app"),
+            AdbBox.parsePackageList(output)
+        )
+        assertEquals(emptyList<String>(), AdbBox.parsePackageList(""))
     }
 }

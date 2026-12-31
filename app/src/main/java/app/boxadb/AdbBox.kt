@@ -130,6 +130,41 @@ object AdbBox {
         }
     }
 
+    /** 在盒子上执行一条 shell 命令，返回全部输出（已去掉首尾空白）。 */
+    fun runCommand(dadb: Dadb, command: String): String =
+        dadb.shell(command).allOutput.trim()
+
+    /**
+     * 判断命令是不是「动真格」的：卸载、清数据、重启、删文件、禁用应用等。
+     * 是的话返回一句人话提醒，界面先弹窗确认再执行；不是返回 null 直接执行。
+     */
+    fun dangerousCommandReason(command: String): String? {
+        val cmd = command.trim().lowercase()
+        return when {
+            cmd.startsWith("pm uninstall") || cmd.startsWith("pm uninstall ") ->
+                "这会把应用从盒子上卸载掉，应用数据也会一起删除。"
+            cmd.startsWith("pm clear") ->
+                "这会清空应用的全部数据（登录状态、设置、存档），相当于刚装好。"
+            cmd == "reboot" || cmd.startsWith("reboot ") || cmd.startsWith("svc power reboot") ->
+                "盒子会立刻重启，正在播放的内容会中断。"
+            cmd.startsWith("pm disable") ->
+                "这会禁用应用，被禁用的应用在盒子上打不开。"
+            cmd.startsWith("rm ") || cmd.startsWith("rmdir") ->
+                "这会删除盒子上的文件，删掉就找不回来了。"
+            cmd.startsWith("pm trim-caches") -> null // 清缓存无害
+            else -> null
+        }
+    }
+
+    /** 解析 `pm list packages` 的输出，取出包名列表（已排序）。 */
+    fun parsePackageList(output: String): List<String> =
+        output.lines()
+            .map { it.trim() }
+            .filter { it.startsWith("package:") }
+            .map { it.removePrefix("package:").trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+
     /** 把 pm install 的英文失败原因翻成人话。 */
     fun explainFailure(output: String): String {
         val code = Regex("""INSTALL_[A-Z_]+|INSTALL_PARSE_FAILED[A-Z_]*""")
