@@ -4,8 +4,10 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -13,6 +15,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
@@ -21,6 +24,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -46,6 +50,9 @@ class MainActivity : Activity() {
     private lateinit var portInput: EditText
     private lateinit var statusText: TextView
     private lateinit var foundContainer: LinearLayout
+    private lateinit var favoritesContainer: LinearLayout
+    private lateinit var screenshotView: ImageView
+    private var lastScreenshot: File? = null
     private lateinit var apkInfoText: TextView
     private lateinit var replaceCheck: CheckBox
     private lateinit var downgradeCheck: CheckBox
@@ -223,6 +230,17 @@ class MainActivity : Activity() {
         }
         connectCard.addView(foundContainer)
 
+        favoritesContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        connectCard.addView(favoritesContainer)
+        connectCard.addView(secondaryButton("⭐ 收藏当前盒子") { addFavorite() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
+
         statusText = bodyText("还没连接。", 14f).apply { setPadding(0, dp(10), 0, 0) }
         connectCard.addView(statusText)
         root.addView(connectCard)
@@ -308,6 +326,7 @@ class MainActivity : Activity() {
             "当前应用" to {
                 runCommand("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
             },
+            "盒子截图" to { takeScreenshot() },
             "重启盒子" to { runCommand("reboot") }
         )
         quickCommands.chunked(2).forEach { pair ->
@@ -331,6 +350,17 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         commandCard.addView(packagesContainer)
+
+        screenshotView = ImageView(this).apply {
+            visibility = View.GONE
+            adjustViewBounds = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener { saveScreenshot() }
+        }
+        commandCard.addView(screenshotView)
 
         commandInput = EditText(this).apply {
             hint = "输入命令，如 pm list packages -3"
@@ -448,7 +478,7 @@ class MainActivity : Activity() {
         root.addView(helpCard)
 
         root.addView(TextView(this).apply {
-            text = "盒子装机助手 v0.1.4 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+            text = "盒子装机助手 v0.1.5 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -466,6 +496,137 @@ class MainActivity : Activity() {
         downgradeCheck.isChecked = prefs.getBoolean("downgrade", false)
         launchCheck.isChecked = prefs.getBoolean("launch", false)
         prefs.getString("lastCommand", null)?.let { commandInput.setText(it) }
+        refreshFavorites()
+    }
+
+    private fun favoriteDevices(): MutableList<AdbBox.FavoriteDevice> =
+        AdbBox.parseDevices(prefs.getString("devices", null)).toMutableList()
+
+    private fun refreshFavorites() {
+        favoritesContainer.removeAllViews()
+        val devices = favoriteDevices()
+        if (devices.isEmpty()) return
+        favoritesContainer.addView(
+            bodyText("收藏的盒子（点一下切换，长按删除）：", 13f)
+                .apply { setPadding(0, dp(10), 0, 0) }
+        )
+        devices.forEach { device ->
+            favoritesContainer.addView(
+                secondaryButton("📺 ${device.name}（${device.ip}）") {
+                    ipInput.setText(device.ip)
+                    portInput.setText(device.port.toString())
+                    saveInputs()
+                    testConnect()
+                }.apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(6) }
+                    setOnLongClickListener {
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("删除收藏？")
+                            .setMessage("删除「${device.name}（${device.ip}）」")
+                            .setPositiveButton("删除") { _, _ ->
+                                val updated = favoriteDevices()
+                                    .filterNot { it.ip == device.ip && it.port == device.port }
+                                prefs.edit()
+                                    .putString("devices", AdbBox.serializeDevices(updated))
+                                    .apply()
+                                refreshFavorites()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                        true
+                    }
+                }
+            )
+        }
+    }
+
+    private fun addFavorite() {
+        val (ip, port) = readTarget() ?: return
+        val nameInput = EditText(this).apply {
+            hint = "给盒子起个名字，如 客厅盒子"
+            setText(ip)
+            selectAll()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("收藏盒子")
+            .setView(nameInput)
+            .setPositiveButton("收藏") { _, _ ->
+                val name = nameInput.text.toString().trim().ifEmpty { ip }
+                val devices = favoriteDevices()
+                    .filterNot { it.ip == ip && it.port == port }
+                    .toMutableList()
+                devices.add(AdbBox.FavoriteDevice(name, ip, port))
+                prefs.edit()
+                    .putString("devices", AdbBox.serializeDevices(devices))
+                    .apply()
+                refreshFavorites()
+                toast("已收藏「$name」")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun takeScreenshot() {
+        val (ip, port) = readTarget() ?: return
+        setBusy(true)
+        cancelled = false
+        setStatus("正在截取盒子画面…")
+        log("截取盒子画面…")
+        executor.execute {
+            var dadb: Dadb? = null
+            try {
+                dadb = AdbBox.connect(this, ip, port, socketTimeoutMs = 45_000)
+                currentDadb = dadb
+                val dest = File(cacheDir, "box-screenshot.png")
+                AdbBox.screenshot(dadb, dest)
+                val bitmap = BitmapFactory.decodeFile(dest.absolutePath)
+                    ?: throw IllegalStateException("截图文件读不出来")
+                mainHandler.post {
+                    lastScreenshot = dest
+                    screenshotView.setImageBitmap(bitmap)
+                    screenshotView.visibility = View.VISIBLE
+                }
+                setStatus("✅ 截图好了，在下面。点图片保存到相册。")
+                log("截图完成（${dest.length() / 1024} KB），点图片保存到相册。")
+            } catch (e: Throwable) {
+                setStatus("❌ 截图失败：${e.message}")
+                log("截图失败：${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                runCatching { dadb?.close() }
+                currentDadb = null
+                mainHandler.post { setBusy(false) }
+            }
+        }
+    }
+
+    private fun saveScreenshot() {
+        val file = lastScreenshot ?: return
+        executor.execute {
+            try {
+                val name = "boxadb-" +
+                    SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date()) + ".png"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BoxAdbInstaller")
+                }
+                val uri = contentResolver.insert(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+                ) ?: throw IllegalStateException("相册不让写")
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                toast("截图已保存到相册 Pictures/BoxAdbInstaller")
+                log("截图已保存到相册：$name")
+            } catch (e: Throwable) {
+                toast("保存失败：${e.message}")
+                log("保存截图失败：${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
     }
 
     private fun saveInputs() {

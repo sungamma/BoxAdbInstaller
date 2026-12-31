@@ -94,4 +94,19 @@ class AdbBoxTest {
         assertNotNull(AdbBox.dangerousCommandReason(AdbBox.appActionCommand("disable", "com.example.app")))
         assertNotNull(AdbBox.dangerousCommandReason(AdbBox.appActionCommand("clear", "com.example.app")))
     }
+
+    @Test
+    fun favoriteDevicesRoundTrip() {
+        val devices = listOf(
+            AdbBox.FavoriteDevice("客厅盒子", "192.168.1.100", 5555),
+            AdbBox.FavoriteDevice("卧室", "192.168.1.101", 5555)
+        )
+        assertEquals(devices, AdbBox.parseDevices(AdbBox.serializeDevices(devices)))
+        assertEquals(emptyList<AdbBox.FavoriteDevice>(), AdbBox.parseDevices(null))
+        assertEquals(emptyList<AdbBox.FavoriteDevice>(), AdbBox.parseDevices("bad line"))
+        assertEquals(
+            listOf(AdbBox.FavoriteDevice("192.168.1.5", "192.168.1.5", 5555)),
+            AdbBox.parseDevices("|192.168.1.5|5555")
+        )
+    }
 }

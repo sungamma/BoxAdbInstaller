@@ -156,6 +156,38 @@ object AdbBox {
         }
     }
 
+    /** 截取盒子当前画面到本地文件（PNG）。 */
+    fun screenshot(dadb: Dadb, dest: File) {
+        val remote = "/data/local/tmp/boxadb-shot.png"
+        dadb.shell("screencap -p $remote")
+        try {
+            dadb.pull(dest, remote)
+        } finally {
+            runCatching { dadb.shell("rm -f $remote") }
+        }
+        if (!dest.exists() || dest.length() == 0L) {
+            throw IOException("截图失败：盒子没生成图片（有些画面受版权保护不让截）")
+        }
+    }
+
+    data class FavoriteDevice(val name: String, val ip: String, val port: Int)
+
+    /** 收藏设备序列化：一行一台，名字|IP|端口。 */
+    fun serializeDevices(devices: List<FavoriteDevice>): String =
+        devices.joinToString("\n") { "${it.name.replace("|", " ")}|${it.ip}|${it.port}" }
+
+    fun parseDevices(text: String?): List<FavoriteDevice> {
+        if (text.isNullOrBlank()) return emptyList()
+        return text.lines().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size != 3) return@mapNotNull null
+            val port = parts[2].trim().toIntOrNull() ?: return@mapNotNull null
+            val ip = parts[1].trim()
+            if (!isValidIpv4(ip)) return@mapNotNull null
+            FavoriteDevice(parts[0].trim().ifEmpty { ip }, ip, port)
+        }
+    }
+
     /** 遥控器按键命令（Android KeyEvent 代码：3 主页、4 返回、19-22 方向、23 确认等）。 */
     fun keyEventCommand(keyCode: Int): String = "input keyevent $keyCode"
 
