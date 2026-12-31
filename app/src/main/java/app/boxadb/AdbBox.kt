@@ -156,6 +156,13 @@ object AdbBox {
         }
     }
 
+    /** 命令历史：新命令放最前，去重，最多保留 max 条。 */
+    fun addToHistory(history: List<String>, command: String, max: Int = 20): List<String> {
+        val cmd = command.trim()
+        if (cmd.isEmpty()) return history
+        return (listOf(cmd) + history.filterNot { it == cmd }).take(max)
+    }
+
     /** 比较版本号：a 比 b 新返回正数，相同 0，更旧负数。支持 v 前缀。 */
     fun compareVersions(a: String, b: String): Int {
         fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V")

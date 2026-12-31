@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var progressText: TextView
     private lateinit var commandInput: EditText
+    private lateinit var historyContainer: LinearLayout
     private lateinit var remoteTextInput: EditText
     private lateinit var packagesContainer: LinearLayout
     private lateinit var logText: TextView
@@ -87,6 +88,12 @@ class MainActivity : Activity() {
     private var cancelled = false
 
     private val prefs by lazy { getSharedPreferences("boxadb", Context.MODE_PRIVATE) }
+
+    /** 界面语言：中文 / English，设置里切换，重启界面生效。 */
+    private val isEnglish: Boolean
+        get() = prefs.getBoolean("english", false)
+
+    private fun t(zh: String, en: String): String = if (isEnglish) en else zh
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -184,27 +191,27 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "盒子装机助手"
+            text = t("盒子装机助手", "BoxAdbInstaller")
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(17, 24, 39))
         })
-        root.addView(bodyText("手机无线 ADB，一键把 APK 装到小米盒子，不用电脑、不用 U 盘。").apply {
+        root.addView(bodyText(t("手机无线 ADB，一键把 APK 装到小米盒子，不用电脑、不用 U 盘。", "Install APKs to your TV box over wireless ADB. No computer, no USB stick.")).apply {
             setPadding(0, dp(4), 0, dp(16))
         })
 
         // ---- 连接盒子 ----
         val connectCard = card()
-        connectCard.addView(sectionTitle("1 · 连接盒子"))
+        connectCard.addView(sectionTitle(t("1 · 连接盒子", "1 · Connect to box")))
         val ipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         ipInput = EditText(this).apply {
-            hint = "盒子 IP，如 192.168.1.100"
+            hint = t("盒子 IP，如 192.168.1.100", "Box IP, e.g. 192.168.1.100")
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             textSize = 16f
             setSingleLine()
         }
         portInput = EditText(this).apply {
-            hint = "端口"
+            hint = t("端口", "Port")
             inputType = InputType.TYPE_CLASS_NUMBER
             textSize = 16f
             setSingleLine()
@@ -219,11 +226,11 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, 0)
         }
         connectButtons.addView(
-            secondaryButton("自动搜索盒子") { scanLan() },
+            secondaryButton(t("自动搜索盒子", "Scan LAN")) { scanLan() },
             rowParams(1f, 10)
         )
         connectButtons.addView(
-            secondaryButton("测试连接") { testConnect() },
+            secondaryButton(t("测试连接", "Test connection")) { testConnect() },
             rowParams(1f)
         )
         connectCard.addView(connectButtons)
@@ -237,39 +244,39 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         connectCard.addView(favoritesContainer)
-        connectCard.addView(secondaryButton("⭐ 收藏当前盒子") { addFavorite() }.apply {
+        connectCard.addView(secondaryButton(t("⭐ 收藏当前盒子", "⭐ Save this box")) { addFavorite() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         })
 
-        statusText = bodyText("还没连接。", 14f).apply { setPadding(0, dp(10), 0, 0) }
+        statusText = bodyText(t("还没连接。", "Not connected yet."), 14f).apply { setPadding(0, dp(10), 0, 0) }
         connectCard.addView(statusText)
         root.addView(connectCard)
 
         // ---- 选择 APK ----
         val apkCard = card()
-        apkCard.addView(sectionTitle("2 · 选择要装的应用"))
-        apkCard.addView(primaryButton("选择 APK 文件") { pickApk() }.apply {
+        apkCard.addView(sectionTitle(t("2 · 选择要装的应用", "2 · Pick an app to install")))
+        apkCard.addView(primaryButton(t("选择 APK 文件", "Choose APK file")) { pickApk() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         })
-        apkInfoText = bodyText("还没选文件。也可以在文件管理器里点 APK，选「盒子装机助手」打开。")
+        apkInfoText = bodyText(t("还没选文件。也可以在文件管理器里点 APK，选「盒子装机助手」打开。", "No file yet. You can also open an APK from your file manager with this app."))
             .apply { setPadding(0, dp(10), 0, 0) }
         apkCard.addView(apkInfoText)
 
         replaceCheck = CheckBox(this).apply {
-            text = "覆盖安装（保留原应用数据）"
+            text = t("覆盖安装（保留原应用数据）", "Replace existing (keep data)")
             isChecked = true
         }
         downgradeCheck = CheckBox(this).apply {
-            text = "允许降级安装（装旧版本覆盖新版本）"
+            text = t("允许降级安装（装旧版本覆盖新版本）", "Allow downgrade")
         }
         launchCheck = CheckBox(this).apply {
-            text = "安装后在盒子上打开这个应用"
+            text = t("安装后在盒子上打开这个应用", "Launch app on box after install")
         }
         apkCard.addView(replaceCheck)
         apkCard.addView(downgradeCheck)
@@ -278,8 +285,8 @@ class MainActivity : Activity() {
 
         // ---- 安装 ----
         val installCard = card()
-        installCard.addView(sectionTitle("3 · 安装"))
-        installCard.addView(primaryButton("安装到盒子") { install() }.apply {
+        installCard.addView(sectionTitle(t("3 · 安装", "3 · Install")))
+        installCard.addView(primaryButton(t("安装到盒子", "Install to box")) { install() }.apply {
             textSize = 18f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -287,7 +294,7 @@ class MainActivity : Activity() {
             )
         })
         cancelButton = Button(this).apply {
-            text = "取消"
+            text = t("取消", "Cancel")
             textSize = 15f
             visibility = View.GONE
             setOnClickListener { cancelCurrent() }
@@ -312,25 +319,25 @@ class MainActivity : Activity() {
 
         // ---- ADB 命令 ----
         val commandCard = card()
-        commandCard.addView(sectionTitle("4 · ADB 命令"))
+        commandCard.addView(sectionTitle(t("4 · ADB 命令", "4 · ADB commands")))
         commandCard.addView(bodyText("常用操作点按钮就行；也可以自己输入命令执行，结果显示在下面日志里。卸载、清数据、重启这类会先弹窗确认。"))
 
         // 常用命令按钮（两列）
         val quickCommands = listOf(
-            "已安装应用" to { listPackages() },
-            "盒子信息" to {
+            t("已安装应用", "Installed apps") to { listPackages() },
+            t("盒子信息", "Box info") to {
                 runCommand(
                     "getprop ro.product.model; getprop ro.build.version.release; " +
                         "getprop ro.product.cpu.abi; getprop ro.build.display.id"
                 )
             },
-            "存储空间" to { runCommand("df -h /data") },
-            "清理缓存" to { runCommand("pm trim-caches 999999999999") },
-            "当前应用" to {
+            t("存储空间", "Storage") to { runCommand("df -h /data") },
+            t("清理缓存", "Clear caches") to { runCommand("pm trim-caches 999999999999") },
+            t("当前应用", "Foreground app") to {
                 runCommand("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
             },
-            "盒子截图" to { takeScreenshot() },
-            "重启盒子" to { runCommand("reboot") }
+            t("盒子截图", "Screenshot") to { takeScreenshot() },
+            t("重启盒子", "Reboot box") to { runCommand("reboot") }
         )
         quickCommands.chunked(2).forEach { pair ->
             val row = LinearLayout(this).apply {
@@ -366,7 +373,7 @@ class MainActivity : Activity() {
         commandCard.addView(screenshotView)
 
         commandInput = EditText(this).apply {
-            hint = "输入命令，如 pm list packages -3"
+            hint = t("输入命令，如 pm list packages -3", "Command, e.g. pm list packages -3")
             typeface = Typeface.MONOSPACE
             textSize = 14f
             setSingleLine()
@@ -376,25 +383,46 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(12) }
         }
         commandCard.addView(commandInput)
-        commandCard.addView(primaryButton("执行命令") {
+        val commandButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        commandButtons.addView(primaryButton(t("执行命令", "Run")) {
             val command = commandInput.text.toString().trim()
             if (command.isEmpty()) {
-                toast("先输入一条命令")
+                toast(t("先输入一条命令", "Enter a command first"))
             } else {
                 prefs.edit().putString("lastCommand", command).apply()
                 runCommand(command)
             }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        })
+        }, rowParams(2f, 10))
+        commandButtons.addView(secondaryButton(t("⭐ 收藏命令", "⭐ Save")) {
+            val command = commandInput.text.toString().trim()
+            if (command.isEmpty()) {
+                toast(t("先输入一条命令", "Enter a command first"))
+            } else {
+                val favorites = commandFavorites()
+                if (command !in favorites) {
+                    favorites.add(0, command)
+                    prefs.edit()
+                        .putString("commandFavorites", favorites.joinToString("\n"))
+                        .apply()
+                    refreshCommandHistory()
+                }
+                toast(t("已收藏命令", "Command saved"))
+            }
+        }, rowParams(1f))
+        commandCard.addView(commandButtons)
+
+        historyContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        commandCard.addView(historyContainer)
         root.addView(commandCard)
 
         // ---- 遥控器 ----
         val remoteCard = card()
-        remoteCard.addView(sectionTitle("5 · 遥控器"))
+        remoteCard.addView(sectionTitle(t("5 · 遥控器", "5 · Remote")))
         remoteCard.addView(bodyText("手机当遥控器用：方向、确认、返回、主页、音量。盒子上搜索打字时，在下面输入文字发送过去（英文/数字/符号）。"))
 
         fun remoteRow(vararg keys: Pair<String, Int>) {
@@ -413,29 +441,29 @@ class MainActivity : Activity() {
         // KeyEvent 代码：19 上 20 下 21 左 22 右 23 确认 4 返回 3 主页 82 菜单
         // 24 音量+ 25 音量- 164 静音 26 电源 85 播放/暂停
         remoteRow("↑" to 19)
-        remoteRow("←" to 21, "确认" to 23, "→" to 22)
+        remoteRow("←" to 21, t("确认", "OK") to 23, "→" to 22)
         remoteRow("↓" to 20)
-        remoteRow("返回" to 4, "主页" to 3, "菜单" to 82)
-        remoteRow("音量-" to 25, "静音" to 164, "音量+" to 24)
-        remoteRow("播放/暂停" to 85, "电源" to 26)
+        remoteRow(t("返回", "Back") to 4, t("主页", "Home") to 3, t("菜单", "Menu") to 82)
+        remoteRow(t("音量-", "Vol-") to 25, t("静音", "Mute") to 164, t("音量+", "Vol+") to 24)
+        remoteRow(t("播放/暂停", "Play/Pause") to 85, t("电源", "Power") to 26)
 
         val textRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(12), 0, 0)
         }
         remoteTextInput = EditText(this).apply {
-            hint = "要发到盒子的文字"
+            hint = t("要发到盒子的文字", "Text to send to box")
             textSize = 15f
             setSingleLine()
         }
         textRow.addView(remoteTextInput, rowParams(3f, 10))
-        textRow.addView(primaryButton("发送") { sendText() }, rowParams(1f))
+        textRow.addView(primaryButton(t("发送", "Send")) { sendText() }, rowParams(1f))
         remoteCard.addView(textRow)
         root.addView(remoteCard)
 
         // ---- 日志 ----
         val logCard = card()
-        logCard.addView(sectionTitle("日志"))
+        logCard.addView(sectionTitle(t("日志", "Log")))
         logText = TextView(this).apply {
             textSize = 12.5f
             typeface = Typeface.MONOSPACE
@@ -453,12 +481,12 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(8), 0, 0)
         }
-        logButtons.addView(secondaryButton("复制日志") {
+        logButtons.addView(secondaryButton(t("复制日志", "Copy log")) {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("boxadb-log", logText.text))
             toast("日志已复制")
         }, rowParams(1f, 10))
-        logButtons.addView(secondaryButton("清空") { logText.text = "" }, rowParams(1f))
+        logButtons.addView(secondaryButton(t("清空", "Clear")) { logText.text = "" }, rowParams(1f))
         logCard.addView(logButtons)
         root.addView(logCard)
 
@@ -478,16 +506,27 @@ class MainActivity : Activity() {
                     "5. 安装时电视若弹安装确认，用遥控器点允许即可。"
             )
         )
-        helpCard.addView(secondaryButton("检查更新") { checkUpdate(manual = true) }.apply {
+        helpCard.addView(secondaryButton(t("检查更新", "Check for updates")) { checkUpdate(manual = true) }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         })
+        helpCard.addView(secondaryButton(
+            if (isEnglish) "切换到中文" else "Switch to English"
+        ) {
+            prefs.edit().putBoolean("english", !isEnglish).apply()
+            recreate()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
         root.addView(helpCard)
 
         root.addView(TextView(this).apply {
-            text = "盒子装机助手 v0.1.6 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
+            text = "盒子装机助手 v0.1.7 · 原生 Kotlin · ADB 协议直连，不经过任何服务器"
             textSize = 12f
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(156, 163, 175))
@@ -506,6 +545,58 @@ class MainActivity : Activity() {
         launchCheck.isChecked = prefs.getBoolean("launch", false)
         prefs.getString("lastCommand", null)?.let { commandInput.setText(it) }
         refreshFavorites()
+        refreshCommandHistory()
+    }
+
+    private fun commandHistory(): MutableList<String> =
+        prefs.getString("commandHistory", null)
+            ?.lines()?.filter { it.isNotBlank() }?.toMutableList() ?: mutableListOf()
+
+    private fun commandFavorites(): MutableList<String> =
+        prefs.getString("commandFavorites", null)
+            ?.lines()?.filter { it.isNotBlank() }?.toMutableList() ?: mutableListOf()
+
+    /** 收藏命令 + 历史命令列表：点一下填入并执行，长按删除。 */
+    private fun refreshCommandHistory() {
+        if (!::historyContainer.isInitialized) return
+        historyContainer.removeAllViews()
+        val favorites = commandFavorites()
+        val history = commandHistory()
+        if (favorites.isEmpty() && history.isEmpty()) return
+
+        fun addSection(title: String, commands: List<String>, isFavorite: Boolean) {
+            if (commands.isEmpty()) return
+            historyContainer.addView(
+                bodyText(title, 13f).apply { setPadding(0, dp(10), 0, 0) }
+            )
+            commands.forEach { cmd ->
+                historyContainer.addView(
+                    secondaryButton((if (isFavorite) "⭐ " else "") + cmd) {
+                        commandInput.setText(cmd)
+                        runCommand(cmd)
+                    }.apply {
+                        textSize = 12.5f
+                        typeface = Typeface.MONOSPACE
+                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(6) }
+                        setOnLongClickListener {
+                            val key = if (isFavorite) "commandFavorites" else "commandHistory"
+                            val updated = (if (isFavorite) commandFavorites() else commandHistory())
+                                .filterNot { it == cmd }
+                            prefs.edit().putString(key, updated.joinToString("\n")).apply()
+                            refreshCommandHistory()
+                            toast(t("已删除", "Deleted"))
+                            true
+                        }
+                    }
+                )
+            }
+        }
+        addSection(t("收藏命令（点执行，长按删除）：", "Saved commands (tap to run, long-press to delete):"), favorites, true)
+        addSection(t("历史命令（点执行，长按删除）：", "History (tap to run, long-press to delete):"), history.take(10), false)
     }
 
     private fun favoriteDevices(): MutableList<AdbBox.FavoriteDevice> =
@@ -1092,6 +1183,13 @@ class MainActivity : Activity() {
 
     private fun executeCommand(command: String) {
         val (ip, port) = readTarget() ?: return
+        prefs.edit()
+            .putString(
+                "commandHistory",
+                AdbBox.addToHistory(commandHistory(), command).joinToString("\n")
+            )
+            .apply()
+        refreshCommandHistory()
         setBusy(true)
         cancelled = false
         setStatus("在盒子上执行命令中…")

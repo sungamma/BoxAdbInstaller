@@ -120,4 +120,17 @@ class AdbBoxTest {
         assertTrue(AdbBox.isSplitPackage("game.XAPK"))
         assertFalse(AdbBox.isSplitPackage("app.apk"))
     }
+
+    @Test
+    fun commandHistoryDedupesAndCaps() {
+        var history = listOf("pm list packages -3", "df -h /data")
+        history = AdbBox.addToHistory(history, "df -h /data")
+        assertEquals(listOf("df -h /data", "pm list packages -3"), history)
+        history = AdbBox.addToHistory(history, "  reboot  ")
+        assertEquals("reboot", history.first())
+        assertEquals(history, AdbBox.addToHistory(history, ""))
+        val capped = AdbBox.addToHistory((1..25).map { "cmd$it" }, "new", max = 20)
+        assertEquals(20, capped.size)
+        assertEquals("new", capped.first())
+    }
 }
